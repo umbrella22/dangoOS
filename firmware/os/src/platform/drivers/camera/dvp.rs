@@ -1,11 +1,10 @@
 //! LCD_CAM + AXI DMA2 adapter. No sensor protocol or UI policy lives here.
 use crate::platform::runtime::memory::PixelMemory;
-use alloc::boxed::Box;
 use embassy_time::{with_timeout, Duration};
 use esp_hal::{
     dma::{
-        aligned::{DmaAlignedMut, InternalMemory},
-        DmaDescriptor, DmaRxBuf,
+        aligned::DmaAlignedMut, BurstConfig, DmaDescriptor, DmaRxBuf, ExternalBurstConfig,
+        InternalBurstConfig,
     },
     gpio::{interconnect::InputSignal, Flex, Input, InputConfig},
     lcd_cam::{
@@ -23,9 +22,58 @@ pub const FRAME_BYTES: usize = WIDTH * HEIGHT * 2;
 /// A complete frame has separate spare capacity for the FIFO's final burst.
 const TAIL_BYTES: usize = 64;
 
+// The HAL transfer takes an owned DmaRxBuf with static views. Move the backing
+// allocations along with those views through both channels and every error path.
+struct FrameBuffer {
+    rx: DmaRxBuf,
+    memory: FrameMemory,
+}
+struct FrameMemory {
+    _descriptors: PixelMemory,
+    _pixels: PixelMemory,
+}
+impl FrameBuffer {
+    fn new() -> Result<Self, &'static str> {
+        const BYTES: usize = FRAME_BYTES + TAIL_BYTES;
+        // Round up to whole cache lines for the descriptor allocation too.
+        const COUNT: usize = BYTES.div_ceil(4032).next_multiple_of(16);
+        let descriptors = PixelMemory::try_new(COUNT * size_of::<DmaDescriptor>(), false)
+            .ok_or("camera-dma-descriptor-memory")?;
+        let pixels = PixelMemory::try_new(BYTES, true).ok_or("camera-dma-pixel-memory")?;
+        // SAFETY: both zeroed allocations have stable, cache-aligned addresses.
+        // Zero is a valid empty descriptor. Only the HAL accesses the slices
+        // until transfer.stop() returns the RX handle, which drops before memory.
+        let (desc, data) = unsafe {
+            (
+                core::slice::from_raw_parts_mut(
+                    descriptors.as_ptr().cast::<DmaDescriptor>(),
+                    COUNT,
+                ),
+                core::slice::from_raw_parts_mut(pixels.as_ptr(), BYTES),
+            )
+        };
+        let rx = DmaRxBuf::new_with_config(
+            DmaAlignedMut::new(desc).map_err(|_| "camera-dma-alignment")?,
+            DmaAlignedMut::new(data).map_err(|_| "camera-dma-alignment")?,
+            BurstConfig {
+                internal_memory: InternalBurstConfig::Enabled,
+                external_memory: ExternalBurstConfig::Size64,
+            },
+        )
+        .map_err(|_| "camera-dma-buffer")?;
+        Ok(Self {
+            rx,
+            memory: FrameMemory {
+                _descriptors: descriptors,
+                _pixels: pixels,
+            },
+        })
+    }
+}
+
 pub struct Dvp {
     camera: Option<Camera<'static, Async>>,
-    buffer: Option<DmaRxBuf>,
+    buffer: Option<FrameBuffer>,
     data2: Flex<'static>,
     serial_pad: Option<(bool, bool, u32, bool)>,
     vsync: Option<Input<'static>>,
@@ -83,21 +131,15 @@ impl Dvp {
                 .with_data7(d7),
         );
         if self.buffer.is_none() {
-            // Allocated once and reused on every start/stop. Descriptors stay
-            // in internal RAM; the data allocation has independent cachelines.
-            let memory = Box::leak(Box::new(PixelMemory::new(FRAME_BYTES + TAIL_BYTES, true)));
-            let bytes = unsafe { core::slice::from_raw_parts_mut(memory.as_ptr(), memory.len()) };
-            const COUNT: usize = (((FRAME_BYTES + TAIL_BYTES).div_ceil(4000)) + 3) & !3;
-            static DESCRIPTORS: static_cell::ConstStaticCell<
-                InternalMemory<[DmaDescriptor; COUNT]>,
-            > = static_cell::ConstStaticCell::new(InternalMemory::new(
-                [DmaDescriptor::EMPTY; COUNT],
-            ));
-            let descriptors = DESCRIPTORS.take().get_mut().unsize();
-            let aligned = DmaAlignedMut::new(bytes).map_err(|_| "camera-dma-alignment")?;
-            self.buffer =
-                Some(DmaRxBuf::new(descriptors, aligned).map_err(|_| "camera-dma-buffer")?);
+            self.buffer = Some(FrameBuffer::new()?);
         }
+        // The pinned HAL uses the requested burst size for descriptor geometry
+        // but leaves the S31 AXI channel's hardware burst length at reset.
+        // GPIO camera data cannot backpressure when other PSRAM masters are busy.
+        let axi = unsafe { &*esp32s31::AXI_DMA::PTR };
+        axi.in_ch(2).in_conf0().modify(|_, w| unsafe {
+            w.in_burst_size_sel().bits(3) // 64-byte writes, matching the RX buffer
+        });
         Ok(())
     }
     pub async fn receive(&mut self) -> Result<usize, &'static str> {
@@ -117,9 +159,15 @@ impl Dvp {
         result
     }
     pub fn pixels(&self) -> &[u8] {
-        &self.buffer.as_ref().expect("idle camera buffer").as_slice()[..FRAME_BYTES]
+        &self
+            .buffer
+            .as_ref()
+            .expect("idle camera buffer")
+            .rx
+            .as_slice()[..FRAME_BYTES]
     }
     pub fn stop(&mut self) {
+        self.buffer = None;
         self.restore_serial_pad();
     }
     fn claim_serial_pad(&mut self) {
@@ -165,7 +213,7 @@ impl Dvp {
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 struct Work {
     camera: Camera<'static, Async>,
-    buffer: DmaRxBuf,
+    buffer: FrameBuffer,
     vsync: Input<'static>,
 }
 // Both executors run on core 0. A work item moves the drivers; only the
@@ -202,13 +250,14 @@ pub async fn receive_task() {
             .await;
             continue;
         }
-        let mut transfer = match camera.receive(buffer) {
+        let FrameBuffer { rx, memory } = buffer;
+        let mut transfer = match camera.receive(rx) {
             Ok(transfer) => transfer,
-            Err((_, camera, buffer)) => {
+            Err((_, camera, rx)) => {
                 DONE.send((
                     Work {
                         camera,
-                        buffer,
+                        buffer: FrameBuffer { rx, memory },
                         vsync,
                     },
                     Err("camera-dma-start"),
@@ -218,8 +267,8 @@ pub async fn receive_task() {
             }
         };
         let result = with_timeout(Duration::from_millis(750), transfer.wait_for_dma_eof()).await;
-        let (camera, buffer) = transfer.stop();
-        let received = buffer.number_of_received_bytes(); // synchronizes cached descriptors/data
+        let (camera, rx) = transfer.stop();
+        let received = rx.number_of_received_bytes(); // synchronizes cached descriptors/data
         let result = match result {
             Ok(Ok(())) if (FRAME_BYTES..=FRAME_BYTES + TAIL_BYTES).contains(&received) => {
                 Ok(received)
@@ -240,7 +289,7 @@ pub async fn receive_task() {
         DONE.send((
             Work {
                 camera,
-                buffer,
+                buffer: FrameBuffer { rx, memory },
                 vsync,
             },
             result,

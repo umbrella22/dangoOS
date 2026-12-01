@@ -30,7 +30,7 @@ class VoiceConsoleTest(unittest.TestCase):
 
     def test_keys_are_binary_payload_and_never_printed_or_placed_in_commands(self):
         config = {"schema": 1, "asr": {"url": "wss://asr.example/v1/realtime?intent=transcription", "api_key": "private-asr", "model": "transcribe"},
-                  "chat": {"url": "https://chat.example/v1/responses", "api_key": "private-chat", "model": "chat"}}
+                  "chat": {"url": "https://api.deepseek.com/v1/responses", "api_key": "private-chat", "model": "chat"}}
         data = json.dumps(config).encode()
         self.path.write_bytes(data)
         FakeSerial.replies = [b"@ok voice-config-begin\n", b"@ok ready config.json\n", b"@ok file config.json\n",
@@ -49,6 +49,17 @@ class VoiceConsoleTest(unittest.TestCase):
             self.cli("voice-config-push", str(self.path))
         self.assertNotIn("private-invalid", errors.getvalue())
         self.assertEqual(FakeSerial.instances, [])
+
+    def test_official_deepseek_endpoint_requires_only_a_chat_key(self):
+        chat = {"url": "https://api.deepseek.com/responses", "api_key": "private-key", "model": "deepseek-flash"}
+        data = json.dumps({"schema": 1, "chat": chat}).encode()
+        self.path.write_bytes(data)
+        self.assertEqual(self.api.read_voice_resource(self.path), data)
+        for url in ("https://api.deepseek.com.example.org/responses", "https://chat.example/v1/responses"):
+            chat["url"] = url
+            self.path.write_text(json.dumps({"schema": 1, "chat": chat}))
+            with self.assertRaisesRegex(ValueError, "invalid voice configuration"):
+                self.api.read_voice_resource(self.path)
 
     def test_cancel_and_status_do_not_require_a_config_argument(self):
         for command in ("voice-status", "voice-cancel"):

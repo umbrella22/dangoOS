@@ -19,6 +19,7 @@ pub(super) unsafe extern "C" fn event(e: *mut s::lv_event_t) {
 }
 pub(super) fn event_code(v: &str) -> Result<s::lv_event_code_t, String> {
     Ok(match v {
+        "scroll" => s::lv_event_code_t_LV_EVENT_SCROLL,
         "clicked" => s::lv_event_code_t_LV_EVENT_CLICKED,
         "pressed" => s::lv_event_code_t_LV_EVENT_PRESSED,
         "released" => s::lv_event_code_t_LV_EVENT_RELEASED,

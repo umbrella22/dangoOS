@@ -58,6 +58,12 @@ impl Engine {
     pub(super) fn pending(&self) -> bool {
         self.pending
     }
+    pub(super) fn is_handshaking(&self) -> bool {
+        self.connection.is_handshaking()
+    }
+    pub(super) fn resumed(&self) -> bool {
+        self.connection.handshake_kind() == Some(rustls::HandshakeKind::Resumed)
+    }
     pub(super) fn step(&mut self) -> Result<Action, &'static str> {
         let status = self
             .connection

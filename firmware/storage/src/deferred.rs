@@ -1,4 +1,4 @@
-//! An open staging descriptor stays alive until every queued job releases it.
+//! An open VFS descriptor stays alive until every queued job releases it.
 use alloc::sync::Arc;
 
 #[derive(Clone)]

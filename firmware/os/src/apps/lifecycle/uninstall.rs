@@ -1,11 +1,8 @@
 //! Shared app management contract. Callers must stop/drop the VM before `execute`.
 //! `.trash/<id>` is the durable intent: recovery always clears both body and data.
+use crate::apps::registry::{id_is_valid, installed_origin, Origin};
 use ::fs::{Errno, Vfs};
 use alloc::{format, string::String};
-use {
-    crate::apps::registry::id_is_valid, crate::apps::registry::IconCache,
-    crate::apps::registry::Origin, crate::apps::registry::Registry,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -68,15 +65,25 @@ pub fn ensure_ready(vfs: &mut Vfs, id: &str) -> Result<(), String> {
     Ok(())
 }
 pub fn resolve(vfs: &mut Vfs, id: &str) -> Result<Identity, String> {
+    resolve_package(vfs, id, false)
+}
+fn resolve_package(vfs: &mut Vfs, id: &str, removing: bool) -> Result<Identity, String> {
     ensure_ready(vfs, id)?;
-    let reg = Registry::scan(vfs, &mut IconCache::new(), &mut |_| {});
-    let i = reg.find(id).ok_or_else(|| format!("app {id} not found"))?;
-    Identity::new(id, reg.apps[i].origin).ok_or_else(|| "invalid id".into())
+    let origin =
+        installed_origin(vfs, id, removing).ok_or_else(|| format!("app {id} not found"))?;
+    Identity::new(id, origin).ok_or_else(|| "invalid id".into())
+}
+pub fn resolve_operation(vfs: &mut Vfs, id: &str, removing: bool) -> Result<Operation, String> {
+    if removing {
+        resolve_package(vfs, id, true).map(Operation::Remove)
+    } else {
+        resolve(vfs, id).map(Operation::Clear)
+    }
 }
 /// Must run with exclusive management ownership, after the VM drop ack.
 pub fn execute(vfs: &mut Vfs, op: Operation) -> Result<(), String> {
     let expected = op.identity();
-    if resolve(vfs, expected.id())? != expected {
+    if resolve_operation(vfs, expected.id(), matches!(op, Operation::Remove(_)))? != op {
         return Err("app source changed; confirm again".into());
     }
     if matches!(op, Operation::Remove(_)) && expected.origin != Origin::Data {
@@ -186,6 +193,31 @@ mod tests {
         assert!(execute(&mut v, Operation::Remove(identity))
             .unwrap_err()
             .contains("source changed"));
+    }
+    #[test]
+    fn hidden_installation_can_be_removed_and_visible_factory_identity_is_preserved() {
+        let mut v = vfs();
+        let id = "fixture";
+        app(&mut v, "data", id);
+        v.write_file(
+            "/data/apps/fixture/launcher.json",
+            br#"{"schema_version":1,"id":"fixture","entry":"main.lua","visible":false}"#,
+        )
+        .unwrap();
+        let hidden = resolve(&mut v, id).unwrap();
+        assert_eq!(hidden.origin, Origin::Data);
+
+        app(&mut v, "system", id);
+        let factory = resolve(&mut v, id).unwrap();
+        assert_eq!(factory.origin, Origin::System);
+        assert!(execute(&mut v, Operation::Remove(factory)).is_err());
+        assert!(v.stat("/data/apps/fixture/main.lua").is_ok());
+        let remove_download = resolve_operation(&mut v, id, true).unwrap();
+        assert_eq!(remove_download, Operation::Remove(hidden));
+        execute(&mut v, Operation::Clear(factory)).unwrap();
+        execute(&mut v, remove_download).unwrap();
+        assert_eq!(v.stat("/data/apps/fixture"), Err(Errno::NOENT));
+        assert!(v.stat("/system/apps/fixture/main.lua").is_ok());
     }
     #[test]
     fn system_and_data_clear_preserve_body() {

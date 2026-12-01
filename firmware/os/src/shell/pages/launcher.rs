@@ -1,8 +1,9 @@
 //! Launcher grid and management confirmation.
-use alloc::string::String;
+mod icon;
 use alloc::vec::Vec;
+use alloc::{string::String, sync::Arc};
 
-use rs_lvgl_ui::{symbol, Align, Color, FlexAlign, ImageSource, ItemAlign, Key, Size, View};
+use rs_lvgl_ui::{symbol, Align, Color, FlexAlign, ItemAlign, Key, Size, View};
 
 use crate::apps::registry::Registry;
 use crate::shell::messages::AppMsg;
@@ -66,7 +67,7 @@ pub fn lua_key(id: &str) -> Key {
 /// What a tile shows.
 enum TileFace<'a> {
     Symbol(&'static str, Color),
-    Icon(&'a crate::apps::registry::Icon),
+    Icon(&'a Arc<crate::apps::registry::Icon>),
     /// A Lua app without an icon: the first letter of its name.
     Letter(String, Color),
 }
@@ -90,12 +91,7 @@ fn tile(
         TileFace::Letter(letter, color) => (color, text(letter, font_30(), TEXT)),
         TileFace::Icon(icon) => (
             BG,
-            rs_lvgl_ui::image(ImageSource::Rgb565 {
-                width: icon.width,
-                height: icon.height,
-                data: icon.rgb565,
-            })
-            .clickable(false),
+            rs_lvgl_ui::custom(icon::Image::default(), Arc::clone(icon)).clickable(false),
         ),
     };
     let square = square

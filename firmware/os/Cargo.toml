@@ -55,8 +55,6 @@ escope-lvgl = { version = "0.2.0", optional = true }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 sha2 = { version = "0.10", default-features = false }
 # RFC 6455 upgrade digest and PCM transport encoding (no_std).
-sha1 = { version = "0.10", default-features = false }
-base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 md-5 = { version = "0.10", default-features = false }
 log.workspace = true
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
@@ -69,6 +67,7 @@ critical-section.workspace = true
 rs_lvgl.workspace = true
 rs_lvgl_ui.workspace = true
 app-host = { path = "../runtime/app-host" }
+jpeg-encoder = { version = "0.7.1", default-features = false }
 lua-engine = { path = "../runtime/lua-engine", optional = true }
 ts-engine = { workspace = true, optional = true }
 fs = { path = "../storage" }
@@ -107,6 +106,8 @@ rustls = { version = "0.23.45", default-features = false, features = ["std", "tl
 rustls-rustcrypto = { git = "https://github.com/RustCrypto/rustls-rustcrypto", rev = "234c8dd12469a849945400698c8e48210f3556c9", default-features = false, features = ["alloc", "tls12", "zeroize"] }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
+# The icon asset generator reads the original LVGL glyphs on the host.
+rs_lvgl_ui = { workspace = true, features = ["font-montserrat-48"] }
 lua-engine = { path = "../runtime/lua-engine" }
 rlsf = { version = "0.2", features = ["unstable"] }
 # Exercise the firmware runner with real DHCP and a manually advanced clock.
@@ -114,6 +115,7 @@ embassy-net = { version = "0.8", default-features = false, features = ["dhcpv4",
 embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }
 embassy-sync = "0.8"
 critical-section = { workspace = true, features = ["std"] }
+png = "0.18.1"
 
 [[bin]]
 name = "os-fw"

@@ -10,7 +10,35 @@ pub struct PixelMemory {
 
 impl PixelMemory {
     pub fn new(bytes: usize, external: bool) -> Self {
-        let layout = Layout::from_size_align(bytes, 128).expect("pixel allocation layout");
+        Self::try_new(bytes, external).unwrap_or_else(|| {
+            handle_alloc_error(
+                Layout::from_size_align(bytes, 128).expect("pixel allocation layout"),
+            )
+        })
+    }
+
+    pub fn try_new(bytes: usize, external: bool) -> Option<Self> {
+        let memory = Self::allocate(bytes, external)?;
+        // Clear row padding too, before LVGL callbacks can expose it as a slice.
+        unsafe { memory.as_ptr().write_bytes(0, bytes) };
+        Some(memory)
+    }
+
+    pub fn try_from_slice(source: &[u8], external: bool) -> Option<Self> {
+        let memory = Self::allocate(source.len(), external)?;
+        unsafe {
+            memory
+                .as_ptr()
+                .copy_from_nonoverlapping(source.as_ptr(), source.len())
+        };
+        Some(memory)
+    }
+
+    fn allocate(bytes: usize, external: bool) -> Option<Self> {
+        if bytes == 0 {
+            return None;
+        }
+        let layout = Layout::from_size_align(bytes, 128).ok()?;
         #[cfg(target_os = "none")]
         let ptr = unsafe {
             let capability = if external {
@@ -25,11 +53,8 @@ impl PixelMemory {
             let _ = external;
             unsafe { alloc::alloc::alloc(layout) }
         };
-        let ptr = NonNull::new(ptr).unwrap_or_else(|| handle_alloc_error(layout));
-        // All bytes, including possible LVGL row padding, are initialized before
-        // a flush callback constructs a byte slice over the render buffer.
-        unsafe { ptr.as_ptr().write_bytes(0, bytes) };
-        Self { ptr, layout }
+        let ptr = NonNull::new(ptr)?;
+        Some(Self { ptr, layout })
     }
 
     pub fn as_ptr(&self) -> *mut u8 {

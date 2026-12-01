@@ -1,15 +1,23 @@
-//! A reusable three-second FIFO. Only the audio owner closes the end fence;
-//! a normal finish drains every accepted sample before the network commits.
+//! PCM FIFO for a single turn. Realtime ASR drains while recording, while
+//! batch ASR retains all samples until the audio owner closes the end fence.
 use crate::platform::runtime::buffers::ExternalBytes;
-#[cfg(test)]
 use alloc::vec::Vec;
 
 pub const RATE: usize = 24_000;
 pub const QUEUE_BYTES: usize = RATE * 2 * 3;
 pub const PACKET_BYTES: usize = RATE * 2 * 80 / 1000;
+pub const MAX_PCM_BYTES: usize = super::MAX_RECORDING_MS as usize * RATE * 2 / 1000;
+// Two blocks at startup. Request another while one block (~680 ms) remains.
+const BLOCK_BYTES: usize = 32 * 1024;
+const NO_BLOCK: &str = "语音分块缓冲内存不足";
+
+enum Storage {
+    Fifo(ExternalBytes),
+    Batch(Vec<ExternalBytes>),
+}
 
 pub struct Buffer {
-    bytes: ExternalBytes,
+    storage: Storage,
     session: u32,
     read: usize,
     len: usize,
@@ -22,8 +30,23 @@ pub struct Buffer {
 impl Buffer {
     pub fn new() -> Result<Self, &'static str> {
         let bytes = ExternalBytes::try_zeroed(QUEUE_BYTES).map_err(|_| "语音缓冲需要连续 PSRAM")?;
-        Ok(Self {
-            bytes,
+        Ok(Self::with_storage(Storage::Fifo(bytes)))
+    }
+    pub fn batch() -> Result<Self, &'static str> {
+        // Reserve all descriptors once, so attaching a prepared PCM block
+        // cannot allocate while the producer's critical section is held.
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(MAX_PCM_BYTES.div_ceil(BLOCK_BYTES))
+            .map_err(|_| NO_BLOCK)?;
+        for _ in 0..2 {
+            blocks.push(ExternalBytes::try_zeroed(BLOCK_BYTES).map_err(|_| NO_BLOCK)?);
+        }
+        Ok(Self::with_storage(Storage::Batch(blocks)))
+    }
+    fn with_storage(storage: Storage) -> Self {
+        Self {
+            storage,
             session: 0,
             read: 0,
             len: 0,
@@ -32,7 +55,47 @@ impl Buffer {
             finish: false,
             closed: true,
             error: None,
-        })
+        }
+    }
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        match &self.storage {
+            Storage::Fifo(bytes) => bytes.len(),
+            Storage::Batch(blocks) => (blocks.len() * BLOCK_BYTES).min(MAX_PCM_BYTES),
+        }
+    }
+    #[cfg(any(test, target_os = "none"))]
+    pub(crate) fn next_block_bytes(&self, session: u32) -> Option<usize> {
+        if !self.accepts(session)
+            || self.closed
+            || self.finish
+            || !matches!(self.storage, Storage::Batch(_))
+        {
+            return None;
+        }
+        let reserved = self.reserved_bytes();
+        (reserved < MAX_PCM_BYTES && reserved - self.frames as usize * 2 <= BLOCK_BYTES)
+            .then(|| BLOCK_BYTES.min(MAX_PCM_BYTES - reserved))
+    }
+    #[cfg(any(test, target_os = "none"))]
+    pub(crate) fn supply_block(
+        &mut self,
+        session: u32,
+        requested: usize,
+        block: &mut Option<ExternalBytes>,
+    ) -> Result<(), &'static str> {
+        if self.next_block_bytes(session) == Some(requested) {
+            let Storage::Batch(blocks) = &mut self.storage else {
+                unreachable!()
+            };
+            let Some(prepared) = block.take() else {
+                self.error = Some(NO_BLOCK);
+                self.finish = true;
+                return Err(NO_BLOCK);
+            };
+            debug_assert_eq!(prepared.len(), requested);
+            blocks.push(prepared);
+        }
+        Ok(())
     }
     pub fn start(&mut self, session: u32) -> Result<(), &'static str> {
         if !self.closed {
@@ -85,19 +148,38 @@ impl Buffer {
         if bytes.len() % 2 != 0 {
             return Err("不完整的麦克风采样");
         }
-        let maximum = super::MAX_RECORDING_MS as usize * RATE / 1000;
+        let maximum = MAX_PCM_BYTES / 2;
         let bytes = &bytes[..bytes.len().min((maximum - self.frames as usize) * 2)];
-        if bytes.len() > QUEUE_BYTES - self.len {
+        let mut offset = self.frames as usize * 2;
+        let used = match self.storage {
+            Storage::Fifo(_) => self.len,
+            Storage::Batch(_) => offset,
+        };
+        if bytes.len() > self.reserved_bytes() - used {
             // The producer still owns the hardware. Leave the fence open until
             // it acknowledges the failure; a new turn cannot reuse it early.
-            self.error = Some("语音连接过慢，录音缓冲已满");
+            let error = match self.storage {
+                Storage::Fifo(_) => "语音连接过慢，录音缓冲已满",
+                Storage::Batch(_) => "语音录音缓冲补充不及时",
+            };
+            self.error = Some(error);
             self.finish = true;
-            return Err("语音连接过慢，录音缓冲已满");
+            return Err(error);
         }
-        let write = (self.read + self.len) % QUEUE_BYTES;
-        let first = bytes.len().min(QUEUE_BYTES - write);
-        self.bytes[write..write + first].copy_from_slice(&bytes[..first]);
-        self.bytes[..bytes.len() - first].copy_from_slice(&bytes[first..]);
+        let mut source = bytes;
+        while !source.is_empty() {
+            let tail = match &mut self.storage {
+                Storage::Fifo(queue) => {
+                    let at = offset % queue.len();
+                    &mut queue[at..]
+                }
+                Storage::Batch(blocks) => &mut blocks[offset / BLOCK_BYTES][offset % BLOCK_BYTES..],
+            };
+            let n = source.len().min(tail.len());
+            tail[..n].copy_from_slice(&source[..n]);
+            source = &source[n..];
+            offset += n;
+        }
         self.len += bytes.len();
         self.frames += (bytes.len() / 2) as u32;
         if self.frames as usize == maximum {
@@ -113,10 +195,12 @@ impl Buffer {
             return Err(error);
         }
         let n = self.len.min(out.len() & !1);
-        let first = n.min(QUEUE_BYTES - self.read);
-        out[..first].copy_from_slice(&self.bytes[self.read..self.read + first]);
-        out[first..n].copy_from_slice(&self.bytes[..n - first]);
-        self.read = (self.read + n) % QUEUE_BYTES;
+        let mut copied = 0;
+        for chunk in self.chunks(n) {
+            out[copied..copied + chunk.len()].copy_from_slice(chunk);
+            copied += chunk.len();
+        }
+        self.read += n;
         self.len -= n;
         Ok(n)
     }
@@ -128,6 +212,23 @@ impl Buffer {
     }
     pub fn queued(&self) -> usize {
         self.len
+    }
+
+    pub(crate) fn chunks(&self, limit: usize) -> impl Iterator<Item = &[u8]> {
+        let mut offset = self.read;
+        let end = offset + self.len.min(limit);
+        core::iter::from_fn(move || {
+            if offset == end {
+                return None;
+            }
+            let tail = match &self.storage {
+                Storage::Fifo(bytes) => &bytes[offset % bytes.len()..],
+                Storage::Batch(blocks) => &blocks[offset / BLOCK_BYTES][offset % BLOCK_BYTES..],
+            };
+            let n = tail.len().min(end - offset);
+            offset += n;
+            Some(&tail[..n])
+        })
     }
 }
 
@@ -176,6 +277,87 @@ impl Downsample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batch_preserves_every_sample_across_blocks_and_caps_the_last_write() {
+        for (size, reserved) in [
+            (RATE * 2 * 5, 9 * BLOCK_BYTES),
+            (MAX_PCM_BYTES, MAX_PCM_BYTES),
+        ] {
+            let mut q = Buffer::batch().unwrap();
+            assert_eq!(q.reserved_bytes(), 2 * BLOCK_BYTES);
+            q.start(51).unwrap();
+            let samples: Vec<_> = (0..size / 2)
+                .flat_map(|n| (n as u16).wrapping_mul(4973).to_le_bytes())
+                .collect();
+            for packet in samples[..size - 2].chunks(PACKET_BYTES + 2) {
+                if let Some(bytes) = q.next_block_bytes(51) {
+                    let mut block = Some(ExternalBytes::try_zeroed(bytes).unwrap());
+                    q.supply_block(51, bytes, &mut block).unwrap();
+                    assert!(block.is_none());
+                }
+                q.push(51, packet).unwrap();
+            }
+            if size == MAX_PCM_BYTES {
+                let tail = &samples[size - 2..];
+                q.push(51, &[tail[0], tail[1], 0xff, 0xff]).unwrap();
+            } else {
+                q.request_finish(51);
+                q.push(51, &samples[size - 2..]).unwrap();
+            }
+            assert!(q.finish && !q.closed);
+            assert_eq!(q.reserved_bytes(), reserved);
+            assert_eq!(q.frames as usize * 2, size);
+            q.close(51, None);
+            assert_eq!(q.queued(), size);
+            let uploaded = q.chunks(q.queued()).flat_map(|b| b.chunks(16 * 1024));
+            assert!(uploaded.flatten().eq(&samples));
+        }
+    }
+    #[test]
+    fn batch_refill_failure_and_producer_starvation_close_without_partial_success() {
+        let mut q = Buffer::batch().unwrap();
+        q.start(51).unwrap();
+        q.push(51, &alloc::vec![1; BLOCK_BYTES]).unwrap();
+        assert_eq!(q.supply_block(51, BLOCK_BYTES, &mut None), Err(NO_BLOCK));
+        assert!(q.finish && !q.closed);
+        assert!(q.start(52).is_err());
+        q.close(51, None);
+        assert_eq!(q.error, Some(NO_BLOCK));
+        assert_eq!(q.queued(), 0);
+        q.start(52).unwrap();
+        let too_large = alloc::vec![3; 2 * BLOCK_BYTES + 2];
+        assert!(q.push(52, &too_large).is_err());
+        assert_eq!(q.frames, 0);
+        assert!(q.finish && !q.closed);
+    }
+    #[test]
+    fn delayed_refill_cannot_modify_a_cancelled_finished_or_new_session() {
+        let mut q = Buffer::batch().unwrap();
+        let packet = alloc::vec![4; BLOCK_BYTES];
+        let mut spare = Some(ExternalBytes::try_zeroed(BLOCK_BYTES).unwrap());
+        q.start(1).unwrap();
+        q.push(1, &packet).unwrap();
+        assert_eq!(q.next_block_bytes(1), Some(BLOCK_BYTES));
+        q.abort(1);
+        q.supply_block(1, BLOCK_BYTES, &mut spare).unwrap();
+        q.close(1, None);
+        q.start(2).unwrap();
+        q.push(2, &packet).unwrap();
+        q.supply_block(1, BLOCK_BYTES, &mut spare).unwrap();
+        assert!(spare.is_some());
+        assert_eq!(q.reserved_bytes(), 2 * BLOCK_BYTES);
+        q.supply_block(2, BLOCK_BYTES, &mut spare).unwrap();
+        assert!(spare.is_none());
+        q.push(2, &packet).unwrap();
+        q.request_finish(2);
+        q.supply_block(2, BLOCK_BYTES, &mut None).unwrap();
+        q.close(2, None);
+        assert_eq!(q.error, None);
+        assert!(q
+            .chunks(q.queued())
+            .flatten()
+            .eq(packet.iter().cycle().take(2 * BLOCK_BYTES)));
+    }
     #[test]
     fn end_fence_drains_tail_and_old_sessions_cannot_change_a_new_turn() {
         let mut q = Buffer::new().unwrap();

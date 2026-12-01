@@ -65,19 +65,14 @@ pub(crate) mod metrics {
 }
 
 struct FontSource {
-    index: usize,
+    resource_index: Option<usize>,
     recovery: FontData<'static>,
 }
 impl FontSource {
     fn data(&self) -> FontData<'static> {
         #[cfg(target_os = "none")]
-        if self.index == 4 {
-            return crate::services::resources::voice_font::active()
-                .map_or(self.recovery, |font| font.data());
-        }
-        #[cfg(target_os = "none")]
-        if let Some(fonts) = device::active() {
-            return fonts.font(self.index);
+        if let (Some(index), Some(fonts)) = (self.resource_index, device::active()) {
+            return fonts.font(index);
         }
         self.recovery
     }
@@ -105,10 +100,10 @@ impl StaticFont {
         let zeroed: lvgl_sys::lv_font_t = unsafe { core::mem::zeroed() };
         Self(lvgl_sys::lv_font_t {
             dsc: source as *const FontSource as *const c_void,
-            fallback: if source.index == 0 || source.index == 3 {
-                ptr::addr_of!(lvgl_sys::lv_font_montserrat_14)
-            } else {
-                ptr::addr_of!(HUB_20.0)
+            fallback: match source.resource_index {
+                None => ptr::null(),
+                Some(0 | 3) => ptr::addr_of!(lvgl_sys::lv_font_montserrat_14),
+                Some(_) => ptr::addr_of!(HUB_20.0),
             },
             get_glyph_dsc: Some(get_glyph_dsc),
             get_glyph_bitmap: Some(get_glyph_bitmap),
@@ -245,27 +240,21 @@ static FILE_30: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/recovery-30.bi
 static FILE_DIGITS_64: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/recovery-digits-64.bin"));
 
 static SOURCE_20: FontSource = FontSource {
-    index: 0,
+    resource_index: Some(0),
     recovery: FontData::checked(FILE_20),
 };
 static SOURCE_24: FontSource = FontSource {
-    index: 1,
+    resource_index: Some(1),
     recovery: FontData::checked(FILE_24),
 };
 static SOURCE_30: FontSource = FontSource {
-    index: 2,
+    resource_index: Some(2),
     recovery: FontData::checked(FILE_30),
 };
 static SOURCE_DIGITS: FontSource = FontSource {
-    index: 3,
+    resource_index: Some(3),
     recovery: FontData::checked(FILE_DIGITS_64),
 };
-static SOURCE_VOICE: FontSource = FontSource {
-    index: 4,
-    recovery: FontData::checked(FILE_20),
-};
-/// Arbitrary CJK conversation text; the voice resource is activated by UI.
-pub static VOICE_20: StaticFont = StaticFont::new(&SOURCE_VOICE);
 /// Body text and small labels.
 pub static HUB_20: StaticFont = StaticFont::new(&SOURCE_20);
 /// Row labels and values.
@@ -274,6 +263,11 @@ pub static HUB_24: StaticFont = StaticFont::new(&SOURCE_24);
 pub static HUB_30: StaticFont = StaticFont::new(&SOURCE_30);
 /// The timer's clock digits (`0-9` and `:` only).
 pub static HUB_DIGITS_64: StaticFont = StaticFont::new(&SOURCE_DIGITS);
+/// Single-glyph native controls, available before any filesystem is mounted.
+pub static HUB_ICONS_48: StaticFont = StaticFont::new(&FontSource {
+    resource_index: None,
+    recovery: FontData::checked(include_bytes!("../../../assets/hub-icons-48.bin")),
+});
 
 #[cfg(target_os = "none")]
 mod device;
@@ -317,7 +311,7 @@ mod tests {
     #[test]
     fn recovery_titles_resolve_missing_cjk_through_the_complete_small_font() {
         static RECOVERY_SOURCE: FontSource = FontSource {
-            index: 1,
+            resource_index: Some(1),
             recovery: FontData::checked(include_bytes!(concat!(
                 env!("OUT_DIR"),
                 "/recovery-24.bin"

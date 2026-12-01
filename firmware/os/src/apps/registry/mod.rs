@@ -32,7 +32,7 @@ use icons::scale_to_box;
 pub use icons::{Icon, IconCache};
 pub use manifest::{id_is_valid, parse_manifest, relative_path_is_valid, Manifest};
 pub use modules::missing_modules;
-pub(crate) use scan::read_text;
+pub(crate) use scan::{installed_origin, read_text};
 
 /// `launcher.json`, as the official registry names it.
 pub const MANIFEST: &str = "launcher.json";
@@ -116,7 +116,7 @@ pub struct AppEntry {
     pub origin: Origin,
     /// Absolute application directory on the selected mount.
     pub dir: String,
-    pub icon: Option<Icon>,
+    pub icon: Option<alloc::sync::Arc<Icon>>,
     /// Modules the entry requires that this firmware lacks. Non-empty means
     /// the app is listed but cannot run.
     pub missing: Vec<String>,

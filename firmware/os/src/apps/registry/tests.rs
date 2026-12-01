@@ -221,7 +221,7 @@ fn scan_merges_roots_with_shadowing_and_order() {
         r#"{"run_time_ms":0}"#
     );
     assert_eq!(g.app.entry, "/system/apps/2048/scripts/main.lua");
-    let icon = g.icon.expect("system icon decodes");
+    let icon = g.icon.as_ref().expect("system icon decodes");
     assert!(icon.width <= ICON_BOX && icon.height <= ICON_BOX && icon.width >= 48);
     for needle in [
         "dino in /system/apps is shadowed",
@@ -310,6 +310,9 @@ fn icons_scale_into_the_box_and_are_cached() {
             "../../../../../apps/builtin/games/snake/assets/icon.jpg"
         ))
         .unwrap();
-    assert!(core::ptr::eq(a.rgb565, again.rgb565));
+    assert!(alloc::sync::Arc::ptr_eq(&a, &again));
+    let old = alloc::sync::Arc::downgrade(&a);
+    drop((a, again));
+    assert!(old.upgrade().is_none());
     assert!(cache.get(b"nope").is_none());
 }

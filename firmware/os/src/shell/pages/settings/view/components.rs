@@ -1,6 +1,6 @@
 //! Shared settings controls, page frame and save feedback.
 use crate::shell::{
-    components::page::{card, fit_text, font_20, font_24, page, text, text_static},
+    components::page::{card, fit_text, font_20, font_24, font_icon, page, text, text_static},
     messages::AppMsg,
     navigation::route::AppId,
     pages::settings::model::{Info, Page},
@@ -149,9 +149,6 @@ pub(super) fn loading_spinner(key: &'static str) -> View<AppMsg> {
 pub(super) fn checkmark(key: &'static str, color: rs_lvgl_ui::Color) -> View<AppMsg> {
     // Reuse the icon font already embedded for the launcher. The outer box
     // keeps its layout at 24 px while LVGL scales the glyph around its centre.
-    let font = unsafe {
-        rs_lvgl_ui::Font::from_raw(core::ptr::addr_of!(rs_lvgl::sys::lv_font_montserrat_48))
-    };
     rs_lvgl_ui::container()
         .key(Key::Named(key))
         .scrollable(false)
@@ -159,7 +156,7 @@ pub(super) fn checkmark(key: &'static str, color: rs_lvgl_ui::Color) -> View<App
         .width(Size::Px(24))
         .height(Size::Px(24))
         .child(
-            text(rs_lvgl_ui::symbol::OK, font, color)
+            text(rs_lvgl_ui::symbol::OK, font_icon(), color)
                 .align(Align::Center)
                 .transform_scale_x(Scale::percent(50))
                 .transform_scale_y(Scale::percent(50))

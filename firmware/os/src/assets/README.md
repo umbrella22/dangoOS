@@ -9,6 +9,7 @@
 | `fox-placeholder.bin` | 同一张占位图的行 RLE（5,430 字节） | `python3 tools/assets/pack_placeholder.py`；重新生成需要 Pillow | MCU / 主机共用 `companion/render/data.rs`，无表情分图 |
 | `hub-20.bin` `hub-24.bin` `hub-30.bin` | 系统页面的 Noto Sans SC MFNT 子集（4 bpp），覆盖当前 UI 文本和应用标题 | `python3 tools/assets/gen_hub_font.py` 生成，不要手改；字体许可 SIL OFL 1.1 | `shell/theme/font.rs` |
 | `hub-digits-64.bin` | 计时器大数字（Noto Sans SC Regular 64 px，只含 `0-9:`） | 同上 | `shell/theme/font.rs` |
+| `hub-icons-48.bin` | 启动台和设置的五个 48 px 图标 | Font Awesome 5 Free（SIL OFL 1.1），从 Cargo.lock 对应的 LVGL Montserrat 48 表提取。用 `cargo run -p os --example icon_font -- --write` 重新生成 | `shell/theme/font` |
 | `bmi270-config.bin` | Bosch BMI270 配置微码（8192 B），上电后写入 IMU 才能工作 | Bosch BMI270 SensorAPI 原样拷贝，不能改 | `platform/drivers/imu.rs` |
 
 `companion/render/data.rs` 和 `fox-placeholder.bin` 由同一脚本生成，更新时保持一致；

@@ -32,7 +32,13 @@ pub(super) async fn sensors(app: &mut MosaicoApp, runtime: &mut Runtime) -> Drai
         let ai_key = event.source == EventSource::ButtonPower
             && matches!(event.kind, EventKind::ButtonShort | EventKind::ButtonDouble);
         if ai_key {
-            if event.kind == EventKind::ButtonShort {
+            if event.kind == EventKind::ButtonShort
+                && !matches!(
+                    app.voice().phase,
+                    crate::services::voice::Phase::Replying
+                        | crate::services::voice::Phase::Speaking
+                )
+            {
                 app.go(Page::App(AppId::Voice));
                 app.update(AppMsg::VoiceToggle);
             } else {

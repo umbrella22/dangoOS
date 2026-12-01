@@ -6,7 +6,7 @@ use alloc::{
 
 pub use crate::formats::http;
 pub use crate::formats::http::{HttpProxy, Url};
-pub mod staging;
+pub use fs::deferred as staging;
 
 pub const MANIFEST_URL: &str =
     "https://github.com/umbrella22/dangoOS/releases/latest/download/manifest.json";

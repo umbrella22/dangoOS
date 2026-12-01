@@ -101,6 +101,32 @@ fn two_mounts() -> Vfs {
 }
 
 #[test]
+fn known_size_reads_require_exact_eof_and_always_close_the_file() {
+    let mut v = two_mounts();
+    let data: Vec<_> = (0..8193).map(|i| (i % 251) as u8).collect();
+    v.write_file("/data/skin", &data).unwrap();
+    assert_eq!(v.read_file_exact("/data/skin", data.len()).unwrap(), data);
+    assert_eq!(
+        v.read_file_exact("/data/skin", data.len() - 1),
+        Err(Errno::FBIG)
+    );
+    assert_eq!(
+        v.read_file_exact("/data/skin", data.len() + 1),
+        Err(Errno::IO)
+    );
+    v.write_file("/data/empty", &[]).unwrap();
+    assert_eq!(
+        v.read_file_exact("/data/empty", 0).unwrap(),
+        Vec::<u8>::new()
+    );
+    assert_eq!(
+        v.read_file_exact("/data/empty", usize::MAX),
+        Err(Errno::NOMEM)
+    );
+    assert_eq!(v.open_files(), 0);
+}
+
+#[test]
 fn vfs_routes_by_mount_and_lists_the_root() {
     let mut v = two_mounts();
     v.create_dir_all("/data/apps/demo/scripts").unwrap();

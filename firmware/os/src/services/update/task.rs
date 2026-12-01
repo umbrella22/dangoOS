@@ -45,6 +45,11 @@ pub fn cancel_for_shutdown() {
 pub fn busy() -> bool {
     BUSY.load(Ordering::Acquire)
 }
+fn reserve() -> bool {
+    critical_section::with(|_| {
+        !crate::services::voice::device::busy() && !BUSY.swap(true, Ordering::AcqRel)
+    })
+}
 pub fn configure(settings: crate::services::settings::preferences::Settings) {
     AUTO.store(settings.auto_update_check, Ordering::Release);
     let proxy = if settings.update_proxy_enabled {
@@ -94,12 +99,11 @@ pub fn submit(command: Command) -> bool {
         crate::services::settings::device::configure_proxy(proxy);
         return true;
     }
-    if crate::services::voice::device::busy()
-        || crate::services::radio::device::wifi::busy()
+    if crate::services::radio::device::wifi::busy()
         || crate::services::update::boot::device::active()
         || crate::services::update::boot::device::candidate()
         || crate::apps::device::is_managing()
-        || BUSY.swap(true, Ordering::AcqRel)
+        || !reserve()
     {
         return false;
     }
@@ -152,9 +156,9 @@ async fn manifest(
         proxy,
         crate::services::update::MANIFEST_BYTES as u32,
         None,
-        async |chunk| {
-            bytes.extend_from_slice(chunk);
-            Ok(())
+        async |chunk, n| {
+            bytes.extend_from_slice(&chunk[..n]);
+            Ok(chunk)
         },
     )
     .await?;
@@ -180,26 +184,26 @@ async fn download(
         proxy,
         release.bytes,
         Some(release.bytes),
-        async |bytes: &[u8]| {
-            image.feed(bytes).map_err(|_| "固件镜像格式错误")?;
-            let chunk = bytes.to_vec();
+        async |chunk: Vec<u8>, n| {
+            image.feed(&chunk[..n]).map_err(|_| "固件镜像格式错误")?;
             let owned = file.clone();
-            let n = crate::platform::runtime::executors::services::run(move || {
-                ::fs::global::with(|vfs| vfs.write(owned.fd(), &chunk))
+            let (written, chunk) = crate::platform::runtime::executors::services::run(move || {
+                ::fs::global::with(|vfs| vfs.write(owned.fd(), &chunk[..n]))
+                    .map(|written| (written, chunk))
             })
             .await
             .map_err(|_| "更新文件写入失败")?;
-            if n != bytes.len() {
+            if written != n {
                 return Err("存储空间不足");
             }
-            sha.update(bytes);
-            state.received += bytes.len() as u32;
+            sha.update(&chunk[..n]);
+            state.received += n as u32;
             let percent = u64::from(state.received) * 100 / u64::from(state.total);
             if percent != last_percent {
                 last_percent = percent;
                 publish(state);
             }
-            Ok(())
+            Ok(chunk)
         },
     )
     .await?;
@@ -251,7 +255,7 @@ pub async fn task(stack: embassy_net::Stack<'static>) {
                     || crate::services::update::boot::device::candidate()
                     || crate::apps::device::is_managing()
                     || last_auto.is_some_and(|last| now.saturating_sub(last) < AUTO_INTERVAL)
-                    || BUSY.swap(true, Ordering::AcqRel)
+                    || !reserve()
                 {
                     continue;
                 }

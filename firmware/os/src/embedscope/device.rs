@@ -99,9 +99,8 @@ impl Backend for Device {
                 if !payload.is_empty() {
                     return Err(Status::InvalidArgument);
                 }
-                use app_host::{caps, heap_fields};
-                let internal = crate::platform::runtime::heap::snapshot(caps::INTERNAL);
-                let psram = crate::platform::runtime::heap::snapshot(caps::SPIRAM);
+                use app_host::heap_fields;
+                let (internal, psram) = crate::platform::runtime::heap::internal_and_external();
                 let frame = LAST_FRAME_MS.load(Ordering::Relaxed);
                 let metrics = Metrics {
                     uptime_ms: now_ms(),

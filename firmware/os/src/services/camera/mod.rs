@@ -1,5 +1,7 @@
 //! Camera commands and consumer state, independent of sensor and DMA backend.
 pub mod image;
+#[cfg(any(target_os = "none", test))]
+mod photo;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {

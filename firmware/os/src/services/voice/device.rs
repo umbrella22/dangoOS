@@ -43,7 +43,16 @@ pub fn revision() -> u32 {
     REVISION.load(Ordering::Acquire)
 }
 pub fn snapshot() -> Snapshot {
-    INFO.lock(|s| s.borrow().clone())
+    INFO.lock(|s| {
+        let s = s.borrow();
+        Snapshot {
+            session: s.session,
+            phase: s.phase,
+            recorded_ms: s.recorded_ms,
+            error: s.error,
+            ..Snapshot::default()
+        }
+    })
 }
 fn current_phase() -> Phase {
     INFO.lock(|s| s.borrow().phase)
@@ -133,9 +142,6 @@ fn publish_text(id: u32, text: &str, is_reply: bool) {
         true
     });
 }
-pub(super) fn finish_requested() -> bool {
-    FINISH.load(Ordering::Acquire)
-}
 pub fn cancel() {
     if busy() {
         CANCEL.signal(());
@@ -184,7 +190,8 @@ fn start(text: Option<String>) -> bool {
         REVISION.fetch_add(1, Ordering::Release);
         return false;
     }
-    if BUSY.swap(true, Ordering::AcqRel) {
+    // The updater takes the same critical section before reserving the radio.
+    if !critical_section::with(|_| !update::task::busy() && !BUSY.swap(true, Ordering::AcqRel)) {
         return false;
     }
     FINISH.store(false, Ordering::Release);
@@ -218,8 +225,7 @@ pub async fn quiesce() -> bool {
     .is_ok()
 }
 pub fn status() -> String {
-    let internal = crate::platform::runtime::heap::snapshot(app_host::caps::INTERNAL);
-    let external = crate::platform::runtime::heap::snapshot(app_host::caps::SPIRAM);
+    let (internal, external) = crate::platform::runtime::heap::internal_and_external();
     INFO.lock(|s| {
         let s = s.borrow();
         format!(
@@ -229,7 +235,7 @@ pub fn status() -> String {
                 "@voice-error {}\n",
                 "@voice-record path={} offset={} window={} total={}\n",
                 "@ok voice-status configured={} busy={} session={} state={} ",
-                "recorded_ms={} transcript_bytes={} reply_bytes={} font_ready={} error={}"
+                "recorded_ms={} transcript_bytes={} reply_bytes={} error={}"
             ),
             internal.free_size,
             internal.largest_free_block,
@@ -249,7 +255,6 @@ pub fn status() -> String {
             s.recorded_ms,
             s.transcript.len(),
             s.reply_bytes,
-            u8::from(crate::services::resources::voice_font::active().is_some()),
             u8::from(s.error.is_some())
         )
     })
@@ -326,7 +331,6 @@ async fn run_turn(
     desktop: Option<u32>,
 ) -> Result<(), &'static str> {
     if let (Some(nonce), Some(text)) = (desktop, text.as_ref()) {
-        crate::services::resources::voice_font::prepare().await?;
         transcript(id, text);
         phase(id, Phase::Replying);
         return super::desktop::device::answer(nonce, id, text.clone()).await;
@@ -337,10 +341,12 @@ async fn run_turn(
     if !stack.is_config_up() {
         return Err("请先连接 Wi-Fi");
     }
-    crate::services::resources::voice_font::prepare().await?;
     crate::platform::drivers::radio::https::sync_clock(stack)
         .await
         .map_err(|_| "无法同步时间以验证语音服务证书")?;
+    // Release the previous reply's scratch space before capturing a new turn.
+    storage::device::run(storage::device::Job::Release).await?;
+    let mut tls = crate::platform::drivers::radio::https::TurnTls::default();
     let text = if let Some(text) = text {
         transcript(id, &text);
         text
@@ -362,14 +368,34 @@ async fn run_turn(
         .await
         .map_err(|_| "麦克风启动超时")??;
         phase(id, Phase::Listening);
-        network::transcribe(stack, &config, id).await?
+        let text = super::deepseek::transcribe(stack, &config, id, &mut tls).await?;
+        audio::capture::release_closed();
+        text
     };
     phase(id, Phase::Replying);
     if let Some(nonce) = desktop {
-        super::desktop::device::answer(nonce, id, text).await
-    } else {
-        network::answer(stack, &config, id, &text).await
+        return super::desktop::device::answer(nonce, id, text).await;
     }
+    network::answer(stack, &config, id, &text, &mut tls).await?;
+    let reply = final_reply(id).await?;
+    if reply.trim().is_empty() {
+        return Ok(());
+    }
+    super::deepseek::speak(stack, &config, id, &reply, &mut tls).await
+}
+
+/// The final round's text, bounded by one TTS request. The text itself stays
+/// out of the log; voice-read returns the stored reply.
+async fn final_reply(id: u32) -> Result<String, &'static str> {
+    use storage::device::{run, Job, Output};
+    // Half the request bound leaves room for JSON escaping in the TTS body.
+    let Output::FinalText(text) =
+        run(Job::FinalText(super::deepseek::TTS_REQUEST_BYTES / 2)).await?
+    else {
+        unreachable!()
+    };
+    log::info!("voice: reply session={id} text_bytes={}", text.len());
+    Ok(text)
 }
 async fn watch(stack: Stack<'static>, id: u32, desktop: bool) -> &'static str {
     loop {
@@ -387,7 +413,7 @@ async fn watch(stack: Stack<'static>, id: u32, desktop: bool) -> &'static str {
         }
         if matches!(
             current_phase(),
-            Phase::Listening | Phase::Transcribing | Phase::Replying
+            Phase::Listening | Phase::Transcribing | Phase::Replying | Phase::Speaking
         ) && !(desktop && current_phase() == Phase::Replying)
             && !stack.is_config_up()
         {
@@ -429,6 +455,7 @@ pub async fn task(stack: Stack<'static>) {
         })
         .await
         .is_ok();
+        audio::capture::release_closed();
         let saved = storage::device::run(storage::device::Job::Finish(
             id,
             if stopped { state } else { Phase::Error },

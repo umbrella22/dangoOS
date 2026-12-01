@@ -5,7 +5,9 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use embassy_futures::select::{select, Either};
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, mutex::Mutex};
+use embassy_sync::{
+    blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, mutex::Mutex, signal::Signal,
+};
 use embassy_time::{Instant, Timer};
 use {
     crate::platform::drivers::camera::dvp::Dvp, crate::platform::drivers::camera::dvp::HEIGHT,
@@ -37,6 +39,7 @@ static REPLIES: Channel<CriticalSectionRawMutex, (u32, Result<(), &'static str>)
 static SERIAL: Mutex<CriticalSectionRawMutex, ()> = Mutex::new(());
 static UI_PREVIEW: AtomicBool = AtomicBool::new(false);
 static UI_REV: AtomicU32 = AtomicU32::new(0);
+static UI_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static PREFERENCES: AtomicU32 = AtomicU32::new(85 << 1);
 pub fn set_preferences(settings: crate::services::settings::preferences::Settings) {
     PREFERENCES.store(
@@ -63,6 +66,7 @@ pub fn busy() -> bool {
 pub fn set_ui_preview(enabled: bool) {
     UI_PREVIEW.store(enabled, Ordering::Release);
     UI_REV.fetch_add(1, Ordering::AcqRel);
+    UI_CHANGED.signal(());
 }
 pub fn request_capture() -> bool {
     REQUESTS.try_send((0, Command::Capture)).is_ok()
@@ -129,7 +133,7 @@ fn stop(
     }
     s.state = State::Off;
     publish(*s);
-    critical_section::with(|cs| FRAME.borrow_ref_mut(cs).take());
+    drop(critical_section::with(|cs| FRAME.borrow_ref_mut(cs).take()));
 }
 async fn start(
     controls: &mut Controls,
@@ -208,28 +212,13 @@ async fn preview(dvp: &Dvp, s: &mut Snapshot, recycle: &mut Option<Arc<Preview>>
 }
 fn save_photo(dvp: &Dvp) -> Result<String, &'static str> {
     let preferences = PREFERENCES.load(Ordering::Acquire);
-    let rgb = image::rgb888(dvp.pixels(), WIDTH, HEIGHT, preferences & 1 != 0)?;
-    let jpeg =
-        app_host::jpeg::encode_rgb888(WIDTH as u16, HEIGHT as u16, &rgb, (preferences >> 1) as u8)
-            .map_err(|_| "photo-encode")?;
-    ::fs::global::with(|vfs| {
-        let root = "/data/appdata/photo/photos";
-        vfs.create_dir_all(root)?;
-        let mut index = 1u32;
-        let path = loop {
-            let p = format!("{root}/camera-{index:06}.jpg");
-            match vfs.stat(&p) {
-                Ok(_) => index = index.checked_add(1).ok_or(::fs::Errno::NOSPC)?,
-                Err(::fs::Errno::NOENT) => break p,
-                Err(e) => return Err(e),
-            }
-        };
-        let temporary = format!("{root}/.camera-pending");
-        vfs.write_file(&temporary, &jpeg)?;
-        vfs.rename(&temporary, &path)?;
-        Ok(path)
-    })
-    .map_err(|_| "photo-storage")
+    super::photo::save(
+        dvp.pixels(),
+        WIDTH as u16,
+        HEIGHT as u16,
+        preferences & 1 != 0,
+        (preferences >> 1) as u8,
+    )
 }
 #[embassy_executor::task]
 pub async fn task(hardware: Hardware) {
@@ -251,6 +240,10 @@ pub async fn task(hardware: Hardware) {
         {
             stop(&mut controls, &mut dvp, &mut active, &mut s);
         }
+        if active.is_none() {
+            recycle = None;
+            errors = 0;
+        }
         let rev = UI_REV.load(Ordering::Acquire);
         let request = if rev != ui_rev {
             ui_rev = rev;
@@ -268,7 +261,7 @@ pub async fn task(hardware: Hardware) {
                 Either::Second(()) => None,
             }
         } else {
-            match select(REQUESTS.receive(), Timer::after_millis(20)).await {
+            match select(REQUESTS.receive(), UI_CHANGED.wait()).await {
                 Either::First(r) => Some(r),
                 Either::Second(()) => continue,
             }

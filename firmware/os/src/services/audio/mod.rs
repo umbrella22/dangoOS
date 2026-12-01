@@ -2,8 +2,12 @@
 //! Transport callbacks enqueue whole frames; only the audio task touches I2S.
 use alloc::{collections::VecDeque, string::String};
 
+#[cfg(any(test, target_os = "none"))]
+pub(crate) mod speech;
 pub mod volume;
 pub mod wav;
+#[cfg(any(test, target_os = "none"))]
+mod wave_file;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {

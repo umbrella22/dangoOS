@@ -21,6 +21,14 @@ pub(crate) struct BlockStats {
 }
 
 impl TlsfHeap {
+    fn blocks(&self) -> impl Iterator<Item = rlsf::BlockInfo<'_>> {
+        let start = NonNull::new(self.pool_start as *mut u8).expect("non-null TLSF pool");
+        let pool = NonNull::slice_from_raw_parts(start, self.size());
+        // The pool may contain live writable allocations and uninitialized bytes.
+        // Pass the original raw range; TLSF only borrows its own block headers.
+        unsafe { self.heap.iter_blocks(pool) }
+    }
+
     /// One walk under the allocator lock. The largest payload is for alignment 1;
     /// callers must probe their actual Layout separately.
     pub fn block_stats(&self) -> BlockStats {
@@ -31,9 +39,7 @@ impl TlsfHeap {
             occupied_blocks: 0,
             free_blocks: 0,
         };
-        let pool =
-            unsafe { core::slice::from_raw_parts(self.pool_start as *const u8, self.size()) };
-        for block in unsafe { self.heap.iter_blocks(NonNull::from(pool)) } {
+        for block in self.blocks() {
             if block.is_occupied() {
                 stats.used += block.size();
                 stats.occupied_blocks += 1;
@@ -49,8 +55,9 @@ impl TlsfHeap {
     pub unsafe fn new(heap_bottom: *mut u8, size: usize) -> Self {
         let mut heap = Heap::new();
 
-        let block = unsafe { core::slice::from_raw_parts(heap_bottom, size) };
-        let actual_size = unsafe { heap.insert_free_block_ptr(block.into()).unwrap() };
+        let start = NonNull::new(heap_bottom).expect("non-null TLSF pool");
+        let block = NonNull::slice_from_raw_parts(start, size);
+        let actual_size = unsafe { heap.insert_free_block_ptr(block).unwrap() };
 
         Self {
             heap,
@@ -65,9 +72,7 @@ impl TlsfHeap {
 
     pub fn used(&self) -> usize {
         let mut used = 0;
-        let pool =
-            unsafe { core::slice::from_raw_parts(self.pool_start as *const u8, self.size()) };
-        for block in unsafe { self.heap.iter_blocks(NonNull::from(pool)) } {
+        for block in self.blocks() {
             if block.is_occupied() {
                 used += block.size();
             }
@@ -77,9 +82,7 @@ impl TlsfHeap {
 
     pub fn free(&self) -> usize {
         let mut free = 0;
-        let pool =
-            unsafe { core::slice::from_raw_parts(self.pool_start as *const u8, self.size()) };
-        for block in unsafe { self.heap.iter_blocks(NonNull::from(pool)) } {
+        for block in self.blocks() {
             if !block.is_occupied() {
                 free += block.max_payload_size();
             }

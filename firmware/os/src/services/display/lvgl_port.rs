@@ -54,8 +54,6 @@ const DRAW_ROWS: usize = 48;
 static SHADOW: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 /// True while a [`ScreenLease`] exists.
 static BUSY: AtomicBool = AtomicBool::new(false);
-/// The page snapshot used by slides; set once by `DisplayPort::new`.
-static SNAPSHOT: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 /// Set while a [`SnapshotLease`] exists.
 static SNAPSHOT_BUSY: AtomicBool = AtomicBool::new(false);
 /// Panel area flushed since the last [`DisplayPort::take_frame`].
@@ -232,8 +230,8 @@ pub struct DisplayPort {
     indev: NonNull<sys::lv_indev_t>,
     // C retains only these allocations' addresses, not Rust references.
     _draw: PixelMemory,
-    _shadow: PixelMemory,
-    _snapshot: PixelMemory,
+    shadow: PixelMemory,
+    snapshot: Option<PixelMemory>,
 }
 
 impl DisplayPort {
@@ -262,8 +260,6 @@ impl DisplayPort {
         );
         let shadow = PixelMemory::new(FRAME_BYTES, true);
         SHADOW.store(shadow.as_ptr().cast(), Ordering::Release);
-        let snapshot = PixelMemory::new(FRAME_BYTES, true);
-        SNAPSHOT.store(snapshot.as_ptr().cast(), Ordering::Release);
 
         let display = NonNull::new(unsafe { sys::lv_display_create(WIDTH as i32, HEIGHT as i32) })
             .expect("LVGL display allocation failed");
@@ -295,8 +291,8 @@ impl DisplayPort {
             display,
             indev,
             _draw: draw,
-            _shadow: shadow,
-            _snapshot: snapshot,
+            shadow,
+            snapshot: None,
         }
     }
 
@@ -332,7 +328,7 @@ impl DisplayPort {
 
         let base = SHADOW.load(Ordering::Acquire);
         // SAFETY: `base` is the live `FRAME_BYTES` shadow allocation owned
-        // by `self._shadow`; LVGL does not write it while `BUSY` is set.
+        // by `self.shadow`; LVGL does not write it while `BUSY` is set.
         let pixels = unsafe { core::slice::from_raw_parts(base, FRAME_BYTES) };
 
         Some((ScreenLease::new(pixels), damage))
@@ -341,16 +337,31 @@ impl DisplayPort {
     /// Copy the page on screen into the snapshot. Refuses (returns `false`)
     /// while the plane still reads either frame.
     pub fn snapshot(&mut self) -> bool {
-        if self.is_busy() || SNAPSHOT_BUSY.load(Ordering::Acquire) {
+        if self.slide_busy() {
             return false;
         }
-        let shadow = SHADOW.load(Ordering::Acquire);
-        let snapshot = SNAPSHOT.load(Ordering::Acquire);
-        // SAFETY: both are live `FRAME_BYTES` allocations owned by `self`;
-        // neither is read by the plane (no lease) or written by LVGL (this
-        // task) right now.
-        unsafe { core::ptr::copy_nonoverlapping(shadow, snapshot, FRAME_BYTES) };
-        true
+        // Both frames are idle. The UI owns the initialized shadow, including padding.
+        let pixels = unsafe { core::slice::from_raw_parts(self.shadow.as_ptr(), FRAME_BYTES) };
+        if let Some(snapshot) = &mut self.snapshot {
+            unsafe {
+                snapshot
+                    .as_ptr()
+                    .copy_from_nonoverlapping(pixels.as_ptr(), pixels.len())
+            };
+        } else {
+            self.snapshot = PixelMemory::try_from_slice(pixels, true);
+        }
+        self.snapshot.is_some()
+    }
+
+    pub(crate) fn slide_busy(&self) -> bool {
+        self.is_busy() || SNAPSHOT_BUSY.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn discard_snapshot(&mut self) {
+        if self.snapshot.is_some() && !SNAPSHOT_BUSY.load(Ordering::Acquire) {
+            self.snapshot = None;
+        }
     }
 
     /// Render everything invalidated into the shadow right away, instead of
@@ -363,17 +374,17 @@ impl DisplayPort {
     /// Lease the shadow (the new page) and the snapshot (the old page) for
     /// one slide frame. The shadow's damage is kept for after the slide.
     pub fn take_slide(&mut self) -> Option<(ScreenLease, SnapshotLease)> {
-        if self.is_busy() || SNAPSHOT_BUSY.load(Ordering::Acquire) {
+        if self.slide_busy() {
             return None;
         }
+        let snapshot = self.snapshot.as_ref()?;
         BUSY.store(true, Ordering::Release);
         SNAPSHOT_BUSY.store(true, Ordering::Release);
         // SAFETY: as in `take_frame`; the snapshot is not rewritten while the
         // lease exists.
         let screen =
             unsafe { core::slice::from_raw_parts(SHADOW.load(Ordering::Acquire), FRAME_BYTES) };
-        let old =
-            unsafe { core::slice::from_raw_parts(SNAPSHOT.load(Ordering::Acquire), FRAME_BYTES) };
+        let old = unsafe { core::slice::from_raw_parts(snapshot.as_ptr(), FRAME_BYTES) };
         Some((ScreenLease::new(screen), SnapshotLease { pixels: old }))
     }
 
@@ -494,7 +505,6 @@ impl Drop for DisplayPort {
             sys::lv_display_delete(self.display.as_ptr());
         }
         SHADOW.store(core::ptr::null_mut(), Ordering::Release);
-        SNAPSHOT.store(core::ptr::null_mut(), Ordering::Release);
     }
 }
 
@@ -832,6 +842,7 @@ mod tests {
     #[test]
     fn snapshot_and_slide_keep_independent_encoded_frames() {
         native(|port| {
+            assert!(port.snapshot.is_none());
             unsafe {
                 sys::lv_obj_set_style_bg_color(sys::lv_screen_active(), color(255, 0, 0), 0);
             }
@@ -847,8 +858,20 @@ mod tests {
             assert_eq!(old.pixels().rgb888_at(240, 240), [255, 0, 0]);
             assert!(!port.snapshot());
             drop(new);
+            port.discard_snapshot();
+            assert!(port.snapshot.is_some());
             assert!(!port.snapshot());
             drop(old);
+            assert!(port.snapshot());
+            let (new, old) = port.take_slide().unwrap();
+            for (x, y) in [(0, 0), (240, 240), (479, 479)] {
+                assert_eq!(old.pixels().rgb888_at(x, y), [0, 0, 255]);
+                assert_eq!(new.pixels().rgb888_at(x, y), [0, 0, 255]);
+            }
+            drop((new, old));
+            port.discard_snapshot();
+            assert!(port.snapshot.is_none());
+            assert!(port.take_slide().is_none());
             assert!(port.snapshot());
             let (_, damage) = port.take_full_frame().unwrap();
             assert!(damage.is_full());

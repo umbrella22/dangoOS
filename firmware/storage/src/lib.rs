@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod deferred;
 pub mod global;
 pub mod lfs;
 pub mod nand;

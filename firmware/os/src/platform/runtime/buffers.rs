@@ -9,6 +9,9 @@ pub struct ExternalBytes {
 }
 impl ExternalBytes {
     pub fn try_zeroed(bytes: usize) -> Result<Self, &'static str> {
+        Self::try_filled(bytes, 0)
+    }
+    pub fn try_filled(bytes: usize, value: u8) -> Result<Self, &'static str> {
         if bytes == 0 {
             return Err("empty external allocation");
         }
@@ -22,7 +25,7 @@ impl ExternalBytes {
         let ptr = NonNull::new(p).ok_or("contiguous external memory unavailable")?;
         // SAFETY: exclusive new allocation of exactly bytes, initialized before
         // constructing any safe view; the same allocator frees it in Drop.
-        unsafe { ptr.as_ptr().write_bytes(0, bytes) };
+        unsafe { ptr.as_ptr().write_bytes(value, bytes) };
         Ok(Self { ptr, layout })
     }
 }

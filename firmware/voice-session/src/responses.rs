@@ -56,6 +56,9 @@ impl Reply {
     pub fn bytes(&self) -> usize {
         self.span.bytes
     }
+    pub(crate) fn round_start(&self) -> usize {
+        self.base.bytes
+    }
     #[cfg(not(target_os = "none"))]
     pub fn event(&mut self, data: &[u8]) -> Result<bool, &'static str> {
         let mut json = self.json();

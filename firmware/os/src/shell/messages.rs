@@ -29,7 +29,6 @@ pub enum AppMsg {
     CameraCapture,
     VoiceToggle,
     VoiceCancel,
-    VoicePage(bool),
     CameraRetry,
     SettingsPage(crate::shell::pages::settings::model::Page),
     SettingsBack,

@@ -45,9 +45,22 @@ fn summarize(regions: impl Iterator<Item = Region>, requested: u32) -> HeapInfo 
 
 #[cfg(target_os = "none")]
 pub fn snapshot(requested: u32) -> HeapInfo {
+    summarize_stats(&esp_alloc::HEAP.stats(), requested)
+}
+
+#[cfg(target_os = "none")]
+pub fn internal_and_external() -> (HeapInfo, HeapInfo) {
+    let stats = esp_alloc::HEAP.stats();
+    (
+        summarize_stats(&stats, caps::INTERNAL),
+        summarize_stats(&stats, caps::SPIRAM),
+    )
+}
+
+#[cfg(target_os = "none")]
+fn summarize_stats(stats: &esp_alloc::HeapStats, requested: u32) -> HeapInfo {
     use core::sync::atomic::{AtomicU32, Ordering};
     static SAMPLED_MIN: [AtomicU32; 3] = [const { AtomicU32::new(u32::MAX) }; 3];
-    let stats = esp_alloc::HEAP.stats();
     let mut info = summarize(
         stats.region_stats.iter().flatten().map(|r| Region {
             external: r

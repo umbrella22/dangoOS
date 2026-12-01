@@ -44,14 +44,31 @@ fn u32le(data: &[u8]) -> u32 {
     u32::from_le_bytes([data[0], data[1], data[2], data[3]])
 }
 pub fn parse(data: &[u8]) -> Result<Wave, &'static str> {
-    if data.len() < 12 || &data[..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+    parse_at(data.len(), |at, dst| {
+        dst.copy_from_slice(&data[at..at + dst.len()]);
+        Ok(())
+    })
+}
+
+/// Walk chunk headers by offset so the data chunk may be skipped, including
+/// when the format follows the samples. Validate the complete RIFF before play.
+pub(super) fn parse_at(
+    len: usize,
+    mut read: impl FnMut(usize, &mut [u8]) -> Result<(), &'static str>,
+) -> Result<Wave, &'static str> {
+    let mut riff = [0; 12];
+    if len < riff.len() {
         return Err("not a RIFF/WAVE file");
     }
-    let end = usize::try_from(u32le(&data[4..8]))
+    read(0, &mut riff)?;
+    if &riff[..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return Err("not a RIFF/WAVE file");
+    }
+    let end = usize::try_from(u32le(&riff[4..8]))
         .ok()
         .and_then(|n| n.checked_add(8))
         .ok_or("WAVE length overflow")?;
-    if end > data.len() || end < 12 {
+    if end > len || end < 12 {
         return Err("truncated RIFF");
     }
     let mut format = None;
@@ -61,19 +78,22 @@ pub fn parse(data: &[u8]) -> Result<Wave, &'static str> {
         if end - at < 8 {
             return Err("truncated WAVE chunk");
         }
-        let size = u32le(&data[at + 4..at + 8]) as usize;
+        let mut chunk = [0; 8];
+        read(at, &mut chunk)?;
+        let size = u32le(&chunk[4..]) as usize;
         let start = at + 8;
         let next = start.checked_add(size).ok_or("WAVE length overflow")?;
         if next > end {
             return Err("truncated WAVE payload");
         }
-        match &data[at..at + 4] {
+        match &chunk[..4] {
             b"fmt " => {
                 if format.is_some() || size < 16 {
                     return Err("invalid WAVE format chunk");
                 }
-                let f = &data[start..next];
-                if u16le(f) != 1 || u16le(&f[14..]) != 16 {
+                let mut f = [0; 16];
+                read(start, &mut f)?;
+                if u16le(&f) != 1 || u16le(&f[14..]) != 16 {
                     return Err("WAVE requires signed 16-bit PCM");
                 }
                 let channels = u16le(&f[2..]);
@@ -113,6 +133,11 @@ pub fn parse(data: &[u8]) -> Result<Wave, &'static str> {
 }
 pub fn header(format: Format, bytes: u32) -> Result<[u8; HEADER_BYTES], &'static str> {
     Format::new(format.rate, format.channels)?;
+    pcm16_header(format, bytes)
+}
+
+/// Encode PCM already validated by the source, including rates used only for upload.
+pub(crate) fn pcm16_header(format: Format, bytes: u32) -> Result<[u8; HEADER_BYTES], &'static str> {
     if bytes % format.frame_bytes() as u32 != 0 {
         return Err("incomplete WAVE frame");
     }

@@ -16,10 +16,28 @@ impl Codec {
         }
     }
     async fn write(reg: u8, value: u8) -> Result<(), &'static str> {
-        shared_i2c::write_reg_async(ADDRESS, reg, value)
-            .await
-            .ok_or("audio I2C unavailable")?
-            .map_err(|_| "ES8311 register write")
+        use esp_hal::i2c::master::Error::{AcknowledgeCheckFailed, ArbitrationLost, Timeout};
+        // Absolute register writes can be repeated. Release the shared bus
+        // between attempts so touch and sensor transactions can still run.
+        for attempt in 0..2 {
+            match shared_i2c::write_reg_async(ADDRESS, reg, value)
+                .await
+                .ok_or("audio I2C unavailable")?
+            {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    log::warn!("audio: ES8311 write reg={reg:02x} error={error:?}");
+                    if attempt == 0
+                        && matches!(error, AcknowledgeCheckFailed(_) | ArbitrationLost | Timeout)
+                    {
+                        Timer::after_millis(2).await;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        Err("ES8311 register write")
     }
     pub async fn read(reg: u8) -> Result<u8, &'static str> {
         let mut value = [0];
@@ -37,7 +55,7 @@ impl Codec {
     }
     pub async fn start(&mut self, rate: u32, volume: u8, muted: bool) -> Result<(), &'static str> {
         self.pa.set_low();
-        if !matches!(rate, 16_000 | 32_000 | 44_100 | 48_000) {
+        if !matches!(rate, 16_000 | 24_000 | 32_000 | 44_100 | 48_000) {
             return Err("ES8311 sample rate");
         }
         // The second GPIO44 write is the vendor's first-write reliability rule.

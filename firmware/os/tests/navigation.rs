@@ -182,26 +182,26 @@ fn new_voice_session_opens_its_page_but_updates_after_leaving_do_not_reopen_it()
 }
 
 #[test]
-fn voice_page_actions_use_window_offsets_and_wait_for_the_turn_to_stop() {
-    use os::services::voice::{Command, Phase, Snapshot, WINDOW_BYTES};
+fn thinking_handoff_goes_home_without_cancelling_or_reopening_the_voice_page() {
+    use os::services::voice::{Phase, Snapshot};
     let mut app = app();
     app.set_voice(Snapshot {
         session: 1,
-        phase: Phase::Done,
-        reply: "x".repeat(WINDOW_BYTES),
-        reply_start: 2048,
-        reply_bytes: 8192,
+        phase: Phase::Transcribing,
         ..Snapshot::default()
     });
-    app.update(AppMsg::VoicePage(false));
-    assert_eq!(app.take_voice_action(), Some(Command::Page(1024)));
-    app.update(AppMsg::VoicePage(true));
-    assert_eq!(app.take_voice_action(), Some(Command::Page(3072)));
+    assert_eq!(app.route(), Route::Voice);
     app.set_voice(Snapshot {
         session: 1,
         phase: Phase::Replying,
         ..Snapshot::default()
     });
-    app.update(AppMsg::VoicePage(false));
+    assert_eq!(app.page(), Page::Home);
     assert_eq!(app.take_voice_action(), None);
+    app.set_voice(Snapshot {
+        session: 1,
+        phase: Phase::Done,
+        ..Snapshot::default()
+    });
+    assert_eq!(app.page(), Page::Home);
 }

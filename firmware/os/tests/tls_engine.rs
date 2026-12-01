@@ -2,6 +2,8 @@
 extern crate alloc;
 #[path = "../src/platform/drivers/radio/https/engine.rs"]
 mod engine;
+#[path = "../src/platform/drivers/radio/https/session.rs"]
+mod session;
 use engine::{Action, Engine};
 use rustls::{
     client::UnbufferedClientConnection,
@@ -27,12 +29,10 @@ impl TimeProvider for Clock {
         )))
     }
 }
-fn pair(
+fn configs(
     version: &'static rustls::SupportedProtocolVersion,
     trusted: bool,
-    host: &str,
-    request: &[u8],
-) -> (Engine, ServerConnection) {
+) -> (ClientConfig, ServerConfig) {
     let provider = Arc::new(rustls_rustcrypto::provider());
     let mut roots = RootCertStore::empty();
     if trusted {
@@ -47,11 +47,6 @@ fn pair(
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let connection = UnbufferedClientConnection::new(
-        Arc::new(config),
-        ServerName::try_from(host.to_owned()).unwrap(),
-    )
-    .unwrap();
     let server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[version])
         .unwrap()
@@ -63,8 +58,73 @@ fn pair(
             PrivatePkcs8KeyDer::from(include_bytes!("fixtures/tls/server-key.der").to_vec()).into(),
         )
         .unwrap();
-    let server = ServerConnection::new(Arc::new(server)).unwrap();
-    (Engine::new(connection, request.to_vec()), server)
+    (config, server)
+}
+fn pair(
+    version: &'static rustls::SupportedProtocolVersion,
+    trusted: bool,
+    host: &str,
+    request: &[u8],
+) -> (Engine, ServerConnection) {
+    let (config, server) = configs(version, trusted);
+    let name = ServerName::try_from(host.to_owned()).unwrap();
+    let connection = UnbufferedClientConnection::new(Arc::new(config), name).unwrap();
+    (
+        Engine::new(connection, request.to_vec()),
+        ServerConnection::new(Arc::new(server)).unwrap(),
+    )
+}
+
+#[test]
+fn turn_resumes_tls13_only_for_its_origin_and_forgets_tickets_between_turns() {
+    let host = "updater.invalid";
+    let name = ServerName::try_from(host).unwrap();
+    let (mut client, server) = configs(&rustls::version::TLS13, true);
+    client.resumption = session::resumption(name.clone());
+    let server = Arc::new(server);
+    let connect = |config| {
+        let mut client = rustls::ClientConnection::new(config, name.clone()).unwrap();
+        let mut server = ServerConnection::new(Arc::clone(&server)).unwrap();
+        for _ in 0..10 {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            if !wire.is_empty() {
+                server.read_tls(&mut wire.as_slice()).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            wire.clear();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            if !wire.is_empty() {
+                client.read_tls(&mut wire.as_slice()).unwrap();
+                client.process_new_packets().unwrap();
+            }
+            if !client.is_handshaking() && !server.is_handshaking() && !client.wants_write() {
+                return client.handshake_kind().unwrap();
+            }
+        }
+        panic!("handshake did not finish");
+    };
+    let mut turn = session::TurnTls::default();
+    turn.remember(host.into(), 443, Arc::new(client));
+    assert!(turn.get(host, 8443).is_none());
+    assert!(turn.get("another.invalid", 443).is_none());
+    assert_eq!(
+        connect(turn.get(host, 443).unwrap()),
+        rustls::HandshakeKind::Full
+    );
+    assert_eq!(
+        connect(turn.get(host, 443).unwrap()),
+        rustls::HandshakeKind::Resumed
+    );
+    drop(turn);
+    assert!(session::TurnTls::default().get(host, 443).is_none());
+    let (mut fresh, _) = configs(&rustls::version::TLS13, true);
+    fresh.resumption = session::resumption(name.clone());
+    assert_eq!(connect(Arc::new(fresh)), rustls::HandshakeKind::Full);
 }
 fn exchange(
     version: &'static rustls::SupportedProtocolVersion,

@@ -43,7 +43,8 @@ def export(work):
                 '-pix_fmt', 'rgb24', '-s', '960x600', '-r', '25', '-i', '-', '-an', '-c:v', 'libx264',
                 '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(dest)], stdin=subprocess.PIPE)
             for row in trace:
-                im = Image.open(source / f"{row['frame']:04}.ppm").convert('RGB')
+                frame = source / f"{row['frame']:04}.png"
+                im = Image.open(frame if frame.exists() else frame.with_suffix('.ppm')).convert('RGB')
                 proc.stdin.write(frame(im, row, identity, case).tobytes())
             proc.stdin.close()
             if proc.wait(): raise RuntimeError('Motion video export: ' + str(dest))

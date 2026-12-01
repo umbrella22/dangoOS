@@ -1,14 +1,12 @@
-//! Offline wire integration: real capture FIFO, WS/ASR contracts, HTTP chunk
-//! framing and SSE parsing. Physical I2S and provider acceptance are separate.
-use base64::{engine::general_purpose::STANDARD, Engine};
+//! Offline wire integration: Responses request encoding, HTTP chunk framing
+//! and SSE parsing. Physical I2S and provider acceptance are separate.
 use embedded_io_async::Read;
 use os::{
     formats::http::Response,
     services::voice::{
-        capture::{Buffer, Downsample, PACKET_BYTES},
         config::Config,
-        protocol::{self, Reply, Transcript},
-        sse, websocket,
+        protocol::{self, Reply},
+        sse,
     },
 };
 use serde_json::{json, Value};
@@ -34,76 +32,13 @@ fn run<T>(f: impl core::future::Future<Output = T>) -> T {
     }
 }
 fn config() -> Config {
-    Config::parse(&serde_json::to_vec(&json!({"schema":1,"asr":{"url":"wss://asr.example/v1/realtime?intent=transcription","api_key":"asr-key","model":"transcribe"},
-        "chat":{"url":"https://chat.example/v1/responses","api_key":"chat-key","model":"chat"}})).unwrap()).unwrap()
-}
-fn server_frame(text: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![0x81];
-    if text.len() < 126 {
-        bytes.push(text.len() as u8);
-    } else {
-        bytes.push(126);
-        bytes.extend_from_slice(&(text.len() as u16).to_be_bytes());
-    }
-    bytes.extend_from_slice(text);
-    bytes
+    Config::parse(&serde_json::to_vec(&json!({"schema":1,
+        "chat":{"url":"https://api.deepseek.com/v1/responses","api_key":"chat-key","model":"deepseek-flash"}})).unwrap()).unwrap()
 }
 #[test]
-fn microphone_tail_is_uploaded_before_commit_and_committed_transcript_becomes_responses_input() {
-    let mut input: Vec<u8> = (0..48_000)
-        .flat_map(|n| [(n % 321) as u8, 0, 0, 0])
-        .collect();
-    let n = Downsample::default().convert_in_place(&mut input);
-    let pcm = &input[..n];
-    let mut q = Buffer::new().unwrap();
-    q.start(41).unwrap();
-    q.push(41, &pcm[..pcm.len() - 2]).unwrap();
-    q.request_finish(41);
-    q.push(41, &pcm[pcm.len() - 2..]).unwrap();
-    assert!(!q.drained(41));
-    q.close(41, None);
-    let mut packet = vec![0; PACKET_BYTES];
-    let mut text = String::new();
-    let mut wire = Vec::new();
-    let mut server_pcm = Vec::new();
-    while !q.drained(41) {
-        let n = q.pop(41, &mut packet).unwrap();
-        protocol::append_audio(&packet[..n], &mut text);
-        websocket::encode(1, text.as_bytes(), [19, 27, 31, 37], &mut wire).unwrap();
-        assert_eq!(wire[0], 0x81);
-        assert_ne!(wire[1] & 0x80, 0);
-        let at = if wire[1] & 127 == 126 { 4 } else { 2 };
-        let mask = &wire[at..at + 4];
-        let raw: Vec<u8> = wire[at + 4..]
-            .iter()
-            .enumerate()
-            .map(|(i, b)| b ^ mask[i % 4])
-            .collect();
-        let value: Value = serde_json::from_slice(&raw).unwrap();
-        assert_eq!(value["type"], "input_audio_buffer.append");
-        server_pcm.extend(STANDARD.decode(value["audio"].as_str().unwrap()).unwrap());
-    }
-    assert_eq!(server_pcm, pcm);
-    assert_eq!(q.milliseconds(), 1000);
-    let mut t = Transcript::default();
-    t.sent_commit = true;
-    let events = [
-        json!({"type":"session.updated"}),
-        json!({"type":"input_audio_buffer.committed","item_id":"turn-41"}),
-        json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"turn-41","delta":"你好"}),
-        json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"turn-41","transcript":"你好，团子"}),
-    ];
-    let mut decoder = websocket::Decoder::default();
-    for event in events {
-        for byte in server_frame(event.to_string().as_bytes()) {
-            if let Some(websocket::Event::Text(text)) = decoder.push(byte).unwrap() {
-                t.event(text.as_bytes()).unwrap();
-            }
-        }
-    }
-    assert!(t.completed && t.updated);
+fn batch_transcript_becomes_deepseek_responses_input() {
     let c = config();
-    let context = serde_json::json!({"type":"message","role":"user","content":t.text}).to_string();
+    let context = json!({"type":"message","role":"user","content":"你好，团子"}).to_string();
     let body = format!(
         "{}{}{}",
         protocol::responses::prefix(&c),
@@ -112,14 +47,14 @@ fn microphone_tail_is_uploaded_before_commit_and_committed_transcript_becomes_re
     );
     let request = format!("{}{}", protocol::responses::head(&c, body.len()), body);
     let (headers, body) = request.split_once("\r\n\r\n").unwrap();
-    assert!(headers.contains("Authorization: Bearer chat-key\r\n"));
-    assert!(!headers.contains("asr-key"));
-    assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\n"));
+    assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\nHost: api.deepseek.com"));
+    assert!(headers.contains("chat-key"));
     assert!(headers.contains(&format!("Content-Length: {}\r\n", body.len())));
     let v: Value = serde_json::from_str(body).unwrap();
     assert_eq!(v["input"][0]["content"], "你好，团子");
     assert_eq!(v["stream"], true);
     assert_eq!(v["store"], false);
+    assert_eq!(v["reasoning"]["effort"], "high");
 }
 
 fn responses_events() -> Vec<Value> {

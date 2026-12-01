@@ -1,6 +1,8 @@
 //! HAL-backed 16-bit stereo I2S0 with TX/RX sharing BCLK and WS.
 //! The ES8311 is a slave. Only TX drives GPIO37/49; RX takes the internal
 //! signal-loopback clock, so the two directions cannot drive the pads twice.
+use embassy_futures::select::select;
+use embassy_time::Timer;
 use esp_hal::{
     dma::{aligned::DmaAlignedMut, DmaRxStreamBuf, DmaTxStreamBuf},
     dma_descriptors_impl,
@@ -12,6 +14,12 @@ use esp_hal::{
     time::Rate,
     Async,
 };
+// Give the finite TX descriptor chain headroom during radio/USB activity.
+const TX_BYTES: usize = 16 * 1024;
+const RX_BYTES: usize = 8 * 1024;
+const DMA_CHUNK_BYTES: usize = 1024;
+const FRAME_BYTES: usize = 4;
+
 pub struct Io {
     tx: Option<I2sTx<'static, Async>>,
     rx: Option<I2sRx<'static, Async>>,
@@ -44,7 +52,7 @@ impl Io {
         .map_err(|_| "I2S configuration")?
         .with_mclk(mclk)
         .into_async();
-        let (rx_desc, tx_desc) = dma_descriptors_impl!(8192, 8192, 1024);
+        let (rx_desc, tx_desc) = dma_descriptors_impl!(RX_BYTES, TX_BYTES, DMA_CHUNK_BYTES);
         Ok(Self {
             tx: Some(
                 i2s.i2s_tx
@@ -54,8 +62,12 @@ impl Io {
                     .build(),
             ),
             rx: Some(i2s.i2s_rx.with_din(din).build()),
-            tx_buf: Some(DmaTxStreamBuf::new(tx_desc, buffer()).map_err(|_| "I2S TX buffer")?),
-            rx_buf: Some(DmaRxStreamBuf::new(rx_desc, buffer()).map_err(|_| "I2S RX buffer")?),
+            tx_buf: Some(
+                DmaTxStreamBuf::new(tx_desc, buffer(TX_BYTES)).map_err(|_| "I2S TX buffer")?,
+            ),
+            rx_buf: Some(
+                DmaRxStreamBuf::new(rx_desc, buffer(RX_BYTES)).map_err(|_| "I2S RX buffer")?,
+            ),
         })
     }
     pub fn start(&mut self, rate: u32) -> Result<Stream, &'static str> {
@@ -109,25 +121,35 @@ impl Io {
         self.tx_buf = Some(buf);
     }
 }
-fn buffer() -> DmaAlignedMut<'static, [u8]> {
+fn buffer(bytes: usize) -> DmaAlignedMut<'static, [u8]> {
     // I2S0's singleton creates this owner once per boot. Buffers stay allocated
     // through every stop/restart, as required by the HAL's static DMA views.
-    let memory = crate::platform::runtime::memory::PixelMemory::new(8192, false);
+    let memory = crate::platform::runtime::memory::PixelMemory::new(bytes, false);
     let bytes = unsafe { core::slice::from_raw_parts_mut(memory.as_ptr(), memory.len()) };
     core::mem::forget(memory);
     DmaAlignedMut::new(bytes).expect("internal audio DMA alignment")
 }
 impl Stream {
+    /// Use descriptor completion to refill promptly even if the timer is late.
+    /// The timer still polls RX and controls when TX stops generating interrupts.
+    pub async fn wait_for_activity(&mut self) {
+        let _ = select(self.tx.wait_for_available_async(), Timer::after_millis(2)).await;
+    }
+
+    pub fn tx_buffer_ms(rate: u32) -> u64 {
+        ((TX_BYTES / FRAME_BYTES) as u64 * 1000).div_ceil(u64::from(rate))
+    }
+
     /// Callbacks return the number of bytes supplied. Missing frames become
     /// silence before descriptors go back to DMA, preventing stale audio replay.
     pub fn fill(&mut self, mut fill: impl FnMut(&mut [u8]) -> usize) -> (usize, usize) {
         let mut supplied = 0;
         let mut silent = 0;
-        while self.tx.available_bytes() >= 4 {
+        while self.tx.available_bytes() >= FRAME_BYTES {
             let mut advanced = 0;
             self.tx.push_with(|bytes| {
-                let len = bytes.len() / 4 * 4;
-                let count = fill(&mut bytes[..len]).min(len) / 4 * 4;
+                let len = bytes.len() / FRAME_BYTES * FRAME_BYTES;
+                let count = fill(&mut bytes[..len]).min(len) / FRAME_BYTES * FRAME_BYTES;
                 bytes[count..len].fill(0);
                 supplied += count;
                 silent += len - count;
@@ -138,10 +160,10 @@ impl Stream {
                 break;
             }
         }
-        (supplied / 4, silent / 4)
+        (supplied / FRAME_BYTES, silent / FRAME_BYTES)
     }
     pub fn receive(&mut self, bytes: &mut [u8]) -> usize {
-        let count = self.rx.available_bytes().min(bytes.len()) / 4 * 4;
+        let count = self.rx.available_bytes().min(bytes.len()) / FRAME_BYTES * FRAME_BYTES;
         self.rx.pop(&mut bytes[..count])
     }
 }

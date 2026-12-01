@@ -372,8 +372,8 @@ impl Session {
                 Ok("reload".into())
             }
             (verb @ ("rm" | "rmdata"), [id]) if id_is_valid(id) => {
-                match crate::apps::lifecycle::uninstall::resolve(vfs, id) {
-                    Ok(identity) => {
+                match crate::apps::lifecycle::uninstall::resolve_operation(vfs, id, verb == "rm") {
+                    Ok(op) => {
                         // Invalidate in-memory staging as well as the on-disk
                         // incoming tree, preventing a stale file/commit resurrection.
                         if (self.kind == UploadKind::App && self.staging.as_deref() == Some(id))
@@ -382,11 +382,6 @@ impl Session {
                             self.staging = None;
                             self.completed_file = None;
                         }
-                        let op = if verb == "rm" {
-                            crate::apps::lifecycle::uninstall::Operation::Remove(identity)
-                        } else {
-                            crate::apps::lifecycle::uninstall::Operation::Clear(identity)
-                        };
                         out(Effect::Manage(op));
                         return; // completion reply belongs to the executor
                     }

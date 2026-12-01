@@ -73,7 +73,7 @@ fn voice_configuration_crc_validation_and_atomic_commit_preserve_previous_creden
     v.create_dir_all("/data/settings").unwrap();
     v.write_file(crate::services::voice::config::PATH, b"previous config")
         .unwrap();
-    let config=br#"{"schema":1,"asr":{"url":"wss://asr.example/v1/realtime?intent=transcription","api_key":"private-asr","model":"transcribe"},"chat":{"url":"https://chat.example/v1/responses","api_key":"private-chat","model":"chat"}}"#;
+    let config=br#"{"schema":1,"asr":{"url":"wss://asr.example/v1/realtime?intent=transcription","api_key":"private-asr","model":"transcribe"},"chat":{"url":"https://api.deepseek.com/v1/responses","api_key":"private-chat","model":"chat"}}"#;
     let mut stream = b"@mosaico voice-config-begin\n".to_vec();
     stream.extend(file_cmd("config.json", config));
     stream.extend_from_slice(b"@mosaico voice-config-commit\n@mosaico voice-status\n");

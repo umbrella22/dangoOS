@@ -226,7 +226,7 @@ impl Framebuffer {
         if self.active {
             return Err(esp_err::INVALID_STATE);
         }
-        if self.count == 2 {
+        if self.count == 2 && !clear.is_some_and(|color| color >> 24 == 255) {
             self.pixels.copy_from_slice(&self.other)
         }
         self.state = State {

@@ -1,20 +1,23 @@
-//! Content-keyed icon cache and RGB565 scaling for static LVGL pixels.
+//! Content-keyed icon cache and RGB565 scaling for launcher tiles.
 use super::ICON_BOX;
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{
+    boxed::Box,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
 
 /// A launcher icon, RGB565 (little-endian) for LVGL.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Icon {
     pub width: u16,
     pub height: u16,
-    pub rgb565: &'static [u8],
+    pub rgb565: Box<[u8]>,
 }
 
-/// Decoded icons, kept for the firmware's lifetime (LVGL images need
-/// `'static` pixels). Keyed by content, so rescans reuse them.
+/// Weak content index. Registries and mounted tiles own the decoded pixels.
 #[derive(Default)]
 pub struct IconCache {
-    entries: Vec<(u64, Icon)>,
+    entries: Vec<(u64, Weak<Icon>)>,
 }
 
 /// Most icons kept (each is at most `ICON_BOX`² × 2 bytes = 18 KiB).
@@ -28,17 +31,19 @@ impl IconCache {
     }
 
     /// The icon for this JPEG, decoded and scaled to fit [`ICON_BOX`].
-    pub fn get(&mut self, jpeg: &[u8]) -> Option<Icon> {
+    pub fn get(&mut self, jpeg: &[u8]) -> Option<Arc<Icon>> {
         let key = fnv1a(jpeg);
+        self.entries.retain(|(_, icon)| icon.strong_count() != 0);
         if let Some((_, icon)) = self.entries.iter().find(|(k, _)| *k == key) {
-            return Some(*icon);
-        }
-        if self.entries.len() >= ICON_CACHE_MAX {
-            return None;
+            if let Some(icon) = icon.upgrade() {
+                return Some(icon);
+            }
         }
         let img = app_host::jpeg::decode(jpeg).ok()?;
-        let icon = scale_to_box(&img);
-        self.entries.push((key, icon));
+        let icon = Arc::new(scale_to_box(&img));
+        if self.entries.len() < ICON_CACHE_MAX {
+            self.entries.push((key, Arc::downgrade(&icon)));
+        }
         Some(icon)
     }
 }
@@ -78,6 +83,6 @@ pub(super) fn scale_to_box(img: &app_host::jpeg::Rgb888) -> Icon {
     Icon {
         width: nw as u16,
         height: nh as u16,
-        rgb565: Box::leak(out.into_boxed_slice()),
+        rgb565: out.into_boxed_slice(),
     }
 }

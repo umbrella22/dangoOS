@@ -1,6 +1,6 @@
 //! HTTPS transport; update policy, staging and activation remain in the task.
 use crate::formats::http::{connect_request, HttpProxy, Response, TunnelHead, Url};
-use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{format, sync::Arc, vec, vec::Vec};
 use core::cell::Cell;
 use embassy_net::{tcp::TcpSocket, Stack};
 use embassy_time::{with_timeout, Duration, Instant};
@@ -107,13 +107,18 @@ pub async fn sync_clock(stack: Stack<'_>) -> Result<(), &'static str> {
 pub(crate) struct Tls<'a> {
     socket: TcpSocket<'a>,
     engine: Option<Engine>,
+    handshake_started: Option<Instant>,
 }
 mod engine;
+mod session;
+pub(crate) use session::TurnTls;
 use {
     crate::platform::drivers::radio::https::engine::Action,
     crate::platform::drivers::radio::https::engine::Engine,
 };
-fn engine(host: String, request: Vec<u8>) -> Result<Engine, &'static str> {
+fn client_config(
+    resumption: rustls::client::Resumption,
+) -> Result<Arc<ClientConfig>, &'static str> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut config =
@@ -123,11 +128,8 @@ fn engine(host: String, request: Vec<u8>) -> Result<Engine, &'static str> {
             .with_root_certificates(roots)
             .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    config.resumption = rustls::client::Resumption::disabled();
-    let name = ServerName::try_from(host).map_err(|_| "TLS hostname")?;
-    let connection =
-        UnbufferedClientConnection::new(Arc::new(config), name).map_err(|_| "TLS configuration")?;
-    Ok(Engine::new(connection, request))
+    config.resumption = resumption;
+    Ok(Arc::new(config))
 }
 fn get_request(url: &Url) -> Vec<u8> {
     format!(
@@ -138,19 +140,54 @@ fn get_request(url: &Url) -> Vec<u8> {
     ).into_bytes()
 }
 impl<'a> Tls<'a> {
+    pub(crate) fn set_idle_timeout(&mut self, timeout: Duration) {
+        self.socket.set_timeout(Some(timeout));
+    }
+
     async fn with_request(
         socket: TcpSocket<'a>,
         url: &Url,
         request: Vec<u8>,
+        turn: Option<&mut TurnTls>,
     ) -> Result<Self, &'static str> {
-        let host = url.host.clone();
-        let engine =
-            crate::platform::runtime::executors::services::run(move || engine(host, request))
-                .await?;
+        let setup = Instant::now();
+        let name = ServerName::try_from(url.host.clone()).map_err(|_| "TLS hostname")?;
+        let cached = turn.as_ref().and_then(|t| t.get(&url.host, url.port));
+        let reused = cached.is_some();
+        let keep = turn.is_some();
+        let (engine, config) = crate::platform::runtime::executors::services::run_tls(move || {
+            let config = match cached {
+                Some(config) => config,
+                None => client_config(if keep {
+                    session::resumption(name.clone())
+                } else {
+                    rustls::client::Resumption::disabled()
+                })?,
+            };
+            let connection = UnbufferedClientConnection::new(Arc::clone(&config), name)
+                .map_err(|_| "TLS configuration")?;
+            Ok::<_, &'static str>((Engine::new(connection, request), config))
+        })
+        .await?;
+        if let Some(turn) = turn.filter(|_| !reused) {
+            turn.remember(url.host.clone(), url.port, config);
+        }
+        log::info!("tls: setup ms={}", setup.elapsed().as_millis());
         Ok(Self {
             socket,
             engine: Some(engine),
+            handshake_started: Some(Instant::now()),
         })
+    }
+    fn measure_handshake(&mut self) {
+        if self.handshake_started.is_some() && !self.engine.as_ref().unwrap().is_handshaking() {
+            let started = self.handshake_started.take().unwrap();
+            log::info!(
+                "tls: handshake ms={} resumed={}",
+                started.elapsed().as_millis(),
+                self.engine.as_ref().unwrap().resumed()
+            );
+        }
     }
     async fn send(socket: &mut TcpSocket<'_>, mut bytes: &[u8]) -> Result<(), &'static str> {
         while !bytes.is_empty() {
@@ -175,13 +212,25 @@ impl<'a> Tls<'a> {
     // reuse the connection: that would strand its owned crypto state.
     async fn receive_poll(&mut self, wait: Option<Duration>) -> Result<Option<bool>, &'static str> {
         loop {
-            let mut engine = self.engine.take().expect("one TLS step in flight");
-            let (engine, action) = crate::platform::runtime::executors::services::run(move || {
-                let action = engine.step();
-                (engine, action)
-            })
-            .await;
-            self.engine = Some(engine);
+            let engine = self.engine.as_mut().expect("one TLS step in flight");
+            let action = if engine.is_handshaking() {
+                let mut engine = self.engine.take().unwrap();
+                let (engine, action) =
+                    crate::platform::runtime::executors::services::run_tls(move || {
+                        let action = engine.step();
+                        (engine, action)
+                    })
+                    .await;
+                self.engine = Some(engine);
+                action
+            } else {
+                // Handshake verification runs on the services thread. Once
+                // established, process the bounded record buffer with the
+                // socket so partial TCP arrivals do not each wait for a job.
+                let _performance = crate::platform::runtime::frequency::device::performance();
+                engine.step()
+            };
+            self.measure_handshake();
             let engine = self.engine.as_mut().unwrap();
             match action? {
                 Action::Send(n) => Self::send(&mut self.socket, &engine.outgoing[..n]).await?,
@@ -197,7 +246,10 @@ impl<'a> Tls<'a> {
                         },
                         None => read.await,
                     }
-                    .map_err(|_| "HTTPS receive")?;
+                    .map_err(|error| {
+                        log::debug!("https: read error={error:?} tcp={:?}", self.socket.state());
+                        "HTTPS receive"
+                    })?;
                     if n == 0 {
                         return Ok(Some(false));
                     }
@@ -219,12 +271,14 @@ impl<'a> Tls<'a> {
     async fn flush_pending(&mut self) -> Result<(), &'static str> {
         while self.engine.as_ref().unwrap().pending() {
             let mut engine = self.engine.take().unwrap();
-            let (engine, action) = crate::platform::runtime::executors::services::run(move || {
-                let action = engine.step();
-                (engine, action)
-            })
-            .await;
+            let (engine, action) =
+                crate::platform::runtime::executors::services::run_tls(move || {
+                    let action = engine.step();
+                    (engine, action)
+                })
+                .await;
             self.engine = Some(engine);
+            self.measure_handshake();
             let engine = self.engine.as_mut().unwrap();
             match action? {
                 Action::Send(n) => Self::send(&mut self.socket, &engine.outgoing[..n]).await?,
@@ -247,28 +301,6 @@ impl<'a> Tls<'a> {
             }
         }
         Ok(())
-    }
-    /// None means no network bytes arrived during this poll; Some(0) is EOF.
-    pub(crate) async fn poll_read(
-        &mut self,
-        out: &mut [u8],
-        wait: Duration,
-    ) -> Result<Option<usize>, &'static str> {
-        if self.engine.as_ref().unwrap().position == self.engine.as_ref().unwrap().plain.len() {
-            let e = self.engine.as_mut().unwrap();
-            e.plain.clear();
-            e.position = 0;
-            match self.receive_poll(Some(wait)).await? {
-                None => return Ok(None),
-                Some(false) => return Ok(Some(0)),
-                Some(true) => (),
-            }
-        }
-        let e = self.engine.as_mut().unwrap();
-        let n = out.len().min(e.plain.len() - e.position);
-        out[..n].copy_from_slice(&e.plain[e.position..e.position + n]);
-        e.position += n;
-        Ok(Some(n))
     }
 }
 #[derive(Debug)]
@@ -320,6 +352,7 @@ pub(crate) async fn connect<'a>(
     rx: &'a mut [u8],
     tx: &'a mut [u8],
     request: Vec<u8>,
+    turn: Option<&mut TurnTls>,
 ) -> Result<Tls<'a>, &'static str> {
     let (address, port) = if let Some(proxy) = proxy {
         (
@@ -376,7 +409,7 @@ pub(crate) async fn connect<'a>(
         .await
         .map_err(|_| "代理响应超时")??;
     }
-    Tls::with_request(socket, url, request).await
+    Tls::with_request(socket, url, request, turn).await
 }
 
 pub async fn get(
@@ -385,13 +418,22 @@ pub async fn get(
     proxy: Option<HttpProxy>,
     limit: u32,
     expected: Option<u32>,
-    mut consume: impl AsyncFnMut(&[u8]) -> Result<(), &'static str>,
+    mut consume: impl AsyncFnMut(Vec<u8>, usize) -> Result<Vec<u8>, &'static str>,
 ) -> Result<u32, &'static str> {
     let mut url = url.clone();
     for _ in 0..6 {
         let mut rx = vec![0; 4096];
         let mut tx = vec![0; 2048];
-        let tls = connect(stack, &url, proxy, &mut rx, &mut tx, get_request(&url)).await?;
+        let tls = connect(
+            stack,
+            &url,
+            proxy,
+            &mut rx,
+            &mut tx,
+            get_request(&url),
+            None,
+        )
+        .await?;
         let mut response = Response::new(tls);
         let head = with_timeout(Duration::from_secs(45), response.head())
             .await
@@ -410,7 +452,7 @@ pub async fn get(
         {
             return Err("download length mismatch");
         }
-        let mut buffer = [0; 4096];
+        let mut buffer = vec![0; 4096];
         let mut total = 0u32;
         loop {
             let n = with_timeout(Duration::from_secs(20), response.read(&mut buffer))
@@ -423,7 +465,7 @@ pub async fn get(
                 .checked_add(n as u32)
                 .filter(|n| *n <= limit)
                 .ok_or("download too large")?;
-            consume(&buffer[..n]).await?;
+            buffer = consume(buffer, n).await?;
             embassy_futures::yield_now().await;
         }
         if expected.is_some_and(|n| n != total) {

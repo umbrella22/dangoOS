@@ -33,7 +33,6 @@ rs_lvgl_ui = { version = "0.8.0", default-features = false, features = [
     "widget-switch",
     "widget-textarea",
     "widget-keyboard",
-    "font-montserrat-48",
 ] }
 log = { version = "0.4", features = ["release_max_level_info"] }
 critical-section = "1"
@@ -78,11 +77,6 @@ embassy-time = "0.5"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-
-# SHA-1 is used only for the WebSocket upgrade digest, once per voice turn.
-# Prefer compact code here; real-time audio and TLS crypto retain level 3.
-[profile.release.package.sha1]
-opt-level = "s"
 
 # Incremental JSON and NAND bookkeeping run between network reads. Keep their
 # generated control flow compact; audio, script engines and TLS retain level 3.

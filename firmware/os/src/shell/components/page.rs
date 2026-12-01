@@ -25,8 +25,7 @@ pub(crate) fn font_digits() -> Font {
     HUB_DIGITS_64.font()
 }
 pub(crate) fn font_icon() -> Font {
-    // SAFETY: a static LVGL font enabled by the vendored configuration.
-    unsafe { Font::from_raw(core::ptr::addr_of!(rs_lvgl::sys::lv_font_montserrat_48)) }
+    crate::shell::theme::font::HUB_ICONS_48.font()
 }
 
 pub(crate) fn text(content: impl Into<String>, font: Font, color: Color) -> View<AppMsg> {

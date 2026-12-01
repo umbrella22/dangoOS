@@ -6,6 +6,10 @@ use embassy_sync::{
     blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
 };
 use esp_hal::system::Cpu;
+use esp_rtos::CurrentThreadHandle;
+
+const SERVICES_PRIORITY: usize = 0;
+const NETWORK_PRIORITY: usize = 1;
 
 // Storage/encoding retain their own 16 KiB stack. The lazy Bluetooth lifecycle
 // worker is separate, so a vendor wait cannot prevent filesystem progress.
@@ -31,6 +35,20 @@ pub async fn run<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) ->
     done.wait().await
 }
 
+// TLS runs as bounded synchronous jobs on the services thread. Share a time
+// slice with the network executor during each job so handshake computation can
+// progress even while the network executor is continually runnable.
+pub async fn run_tls<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> R {
+    run(move || {
+        let worker = CurrentThreadHandle::get();
+        worker.set_priority(NETWORK_PRIORITY);
+        let result = job();
+        worker.set_priority(SERVICES_PRIORITY);
+        result
+    })
+    .await
+}
+
 pub fn close_later(fd: i32) {
     CLOSES
         .try_send(fd)
@@ -40,20 +58,17 @@ pub fn close_later(fd: i32) {
 #[embassy_executor::task]
 async fn jobs() {
     loop {
-        while let Ok(fd) = CLOSES.try_receive() {
-            let _ = fs::global::with(|vfs| vfs.close(fd));
-        }
-        match embassy_futures::select::select(JOBS.receive(), embassy_time::Timer::after_millis(5))
-            .await
-        {
-            embassy_futures::select::Either::First(job) => {
+        match embassy_futures::select::select(CLOSES.receive(), JOBS.receive()).await {
+            embassy_futures::select::Either::First(fd) => {
+                let _ = fs::global::with(|vfs| vfs.close(fd));
+            }
+            embassy_futures::select::Either::Second(job) => {
                 let _performance = crate::platform::runtime::frequency::device::performance();
                 job();
                 // A producer may enqueue its next block as soon as this job
                 // signals its result. Poll USB/control tasks between blocks.
                 embassy_futures::yield_now().await;
             }
-            embassy_futures::select::Either::Second(()) => (),
         }
     }
 }
@@ -82,10 +97,10 @@ pub async fn start() -> SendSpawner {
     fs::global::set_lock_hooks(&VFS_LOCK);
     // Priority 1 preempts priority 0 services. Native radio workers keep their
     // upstream priorities; the IRQ executors keep their hardware priorities.
-    esp_rtos::CurrentThreadHandle::get().set_priority(1);
+    CurrentThreadHandle::get().set_priority(NETWORK_PRIORITY);
     esp_rtos::thread::ThreadSpawner::new(STACK_BYTES)
         .with_name("os_services")
-        .with_priority(0)
+        .with_priority(SERVICES_PRIORITY)
         .with_pinned_to(Cpu::ProCpu)
         .spawn(|| {
             let executor = Box::leak(Box::new(esp_rtos::embassy::Executor::new()));

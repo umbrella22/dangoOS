@@ -5,12 +5,7 @@ use os::companion::{
     render::{skin::Skin, FoxAnimator, FoxInput, FoxPose, FoxRenderer, VIEW_H as H, VIEW_W as W},
 };
 use os::{Expression, FoxControl, Runtime};
-use std::{
-    fs,
-    io::{BufWriter, Write},
-    path::Path,
-    rc::Rc,
-};
+use std::{fs, io::BufWriter, path::Path, rc::Rc};
 
 fn main() {
     let args: Vec<_> = std::env::args().collect();
@@ -95,17 +90,23 @@ fn main() {
             let start = std::time::Instant::now();
             renderer.render_panel(&scene, &mut pixels);
             render_us.push(start.elapsed().as_micros());
-            let mut file =
-                BufWriter::new(fs::File::create(dir.join(format!("{frame:04}.ppm"))).unwrap());
-            write!(file, "P6\n{W} {H}\n255\n").unwrap();
+            let file =
+                BufWriter::new(fs::File::create(dir.join(format!("{frame:04}.png"))).unwrap());
+            let mut png = png::Encoder::new(file, W as u32, H as u32);
+            png.set_color(png::ColorType::Rgb);
+            png.set_depth(png::BitDepth::Eight);
+            png.set_compression(png::Compression::Balanced);
+            let mut rgb = Vec::with_capacity(W * H * 3);
             for c in &pixels {
-                file.write_all(&[
+                rgb.extend_from_slice(&[
                     ((c >> 11) * 255 / 31) as u8,
                     (((c >> 5) & 63) * 255 / 63) as u8,
                     ((c & 31) * 255 / 31) as u8,
-                ])
-                .unwrap();
+                ]);
             }
+            let mut writer = png.write_header().unwrap();
+            writer.write_image_data(&rgb).unwrap();
+            writer.finish().unwrap();
             trace.push(serde_json::json!({"frame":frame,"at_ms":at,"device_angle":angle,"stage":format!("{:?}",balance.stage),"face":format!("{:?}",balance.face),"rotation_reaction":balance.rotation_reaction,"angle":balance.angle_deg,"x":balance.x,"y":balance.y,"scale":balance.scale,"squash":balance.squash,"reach":balance.reach,"step":balance.step,"grip":balance.grip,"drag":balance.drag,"rig":scene.rig.is_some(),"expression":format!("{:?}",control.expression())}));
             frame += 1;
         }

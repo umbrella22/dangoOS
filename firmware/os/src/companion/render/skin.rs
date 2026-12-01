@@ -51,22 +51,26 @@ fn new_decompressor() -> DecompressorOxide {
     DecompressorOxide::new()
 }
 
-/// Reuse one lazily allocated state while validating a package. Legacy RLE
-/// packages need no decoder. Neither this state nor decoded pixels are retained
-/// after validation; the renderer continues to own its separate working buffers.
+/// Validation reuses the decoder and its largest output buffer across layers.
+/// Legacy RLE packages need neither allocation.
 #[derive(Default)]
-struct SkinDecoder(Option<Box<DecompressorOxide>>);
+struct SkinDecoder {
+    state: Option<Box<DecompressorOxide>>,
+    output: Vec<u8>,
+}
 impl SkinDecoder {
-    fn decompress(&mut self, input: &[u8], limit: usize) -> Result<Vec<u8>, TINFLStatus> {
+    fn decompress(&mut self, input: &[u8], limit: usize) -> Result<&[u8], TINFLStatus> {
         let state = self
-            .0
+            .state
             .get_or_insert_with(|| Box::write(Box::new_uninit(), new_decompressor()));
         state.init();
-        let mut output = alloc::vec![0; limit];
+        if self.output.len() < limit {
+            self.output.resize(limit, 0);
+        }
         let (status, _, written) = decompress(
             state,
             input,
-            &mut output,
+            &mut self.output[..limit],
             0,
             inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
                 | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
@@ -74,8 +78,7 @@ impl SkinDecoder {
         if status != TINFLStatus::Done {
             return Err(status);
         }
-        output.truncate(written);
-        Ok(output)
+        Ok(&self.output[..written])
     }
 }
 
@@ -202,7 +205,10 @@ impl Skin {
             if decoded.len() != size {
                 return Err("skin decoded length".into());
             }
-            decoded
+            drop(bytes);
+            // The wrapper expands into the package we keep; image validation
+            // gets a fresh scratch buffer without copying the whole package.
+            core::mem::take(&mut decoder.output)
         } else {
             bytes
         };
@@ -840,11 +846,15 @@ mod tests {
     #[test]
     fn validation_decoder_reuses_state_and_enforces_limits_after_failed_streams() {
         let mut decoder = SkinDecoder::default();
-        assert!(decoder.0.is_none());
+        assert!(decoder.state.is_none());
         let plain: Vec<u8> = (0..16_384).map(|n| (n % 251) as u8).collect();
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&plain, 9);
         assert_eq!(decoder.decompress(&compressed, plain.len()).unwrap(), plain);
-        let state = (&**decoder.0.as_ref().unwrap()) as *const DecompressorOxide;
+        let state = (&**decoder.state.as_ref().unwrap()) as *const DecompressorOxide;
+        let scratch = decoder.output.as_ptr();
+        let short = miniz_oxide::deflate::compress_to_vec_zlib(&plain[..32], 9);
+        assert_eq!(decoder.decompress(&short, 32).unwrap(), &plain[..32]);
+        assert_eq!(decoder.output.as_ptr(), scratch);
         assert!(decoder.decompress(&compressed, plain.len() - 1).is_err());
         assert!(decoder
             .decompress(&compressed[..compressed.len() - 1], plain.len())
@@ -862,7 +872,7 @@ mod tests {
                 plain
             );
             assert_eq!(
-                (&**decoder.0.as_ref().unwrap()) as *const DecompressorOxide,
+                (&**decoder.state.as_ref().unwrap()) as *const DecompressorOxide,
                 state
             );
         }

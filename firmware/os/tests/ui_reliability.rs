@@ -212,7 +212,7 @@ fn shell_native_queue_and_controlled_writeback() {
 }
 
 #[test]
-fn voice_partial_text_controls_and_page_teardown_use_the_native_owner() {
+fn voice_controls_never_mount_conversation_text_and_teardown_uses_the_native_owner() {
     use os::services::voice::{Command, Phase, Snapshot};
     with_display(|display| {
         let mut app = shell(SettingsPage::Root);
@@ -224,7 +224,6 @@ fn voice_partial_text_controls_and_page_teardown_use_the_native_owner() {
             (Phase::Preparing, "取消"),
             (Phase::Listening, "结束并发送"),
             (Phase::Transcribing, "取消"),
-            (Phase::Replying, "取消"),
             (Phase::Done, "开始录音"),
         ] {
             app.set_voice(Snapshot {
@@ -232,18 +231,23 @@ fn voice_partial_text_controls_and_page_teardown_use_the_native_owner() {
                 phase,
                 recorded_ms: 1200,
                 transcript: "你好".into(),
-                reply: if phase == Phase::Replying || phase == Phase::Done {
-                    "你好，团子".into()
-                } else {
-                    String::new()
-                },
+                reply: "你好，团子".into(),
                 error: None,
                 ..Snapshot::default()
             });
             ui.update(&app).unwrap();
             ui.timer_handler();
             label(primary);
-            label("你：你好");
+            unsafe {
+                assert!(find(sys::lv_screen_active(), &|p| {
+                    sys::lv_obj_has_class(p, &raw const lv_label_class)
+                        && CStr::from_ptr(sys::lv_label_get_text(p))
+                            .to_bytes()
+                            .windows("你好".len())
+                            .any(|part| part == "你好".as_bytes())
+                })
+                .is_none());
+            }
         }
         // The label is nested inside the actual native clickable container.
         unsafe {

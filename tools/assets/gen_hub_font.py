@@ -39,15 +39,14 @@ CRATE = ROOT / "firmware" / "os"
 OUT = CRATE / "src" / "assets"
 # Include task-produced status messages as well as declarative page copy.
 SOURCES = [CRATE / "src"]
-# These messages are displayed only after the mandatory full voice font has
-# loaded. Keep its glyphs in that resource, rather than duplicating them in
-# the normal UI and the firmware's complete 20px recovery font. Configuration,
-# font-loading errors and the voice page's fixed copy remain ordinary UI text.
-VOICE_FONT_SOURCES = {
-    CRATE / "src" / "services" / "voice" / name
+# Voice capture and transport return diagnostics to the console and voice
+# session. The shell renders its own fixed phase labels and companion expressions.
+VOICE_BACKEND_SOURCES = {
+    CRATE / "src" / "services" / name
     for name in (
-        "network.rs", "protocol/mod.rs", "protocol/responses.rs", "storage.rs",
-        "websocket.rs", "sse.rs", "capture.rs", "desktop/device.rs",
+        "audio/capture.rs", "voice/network.rs", "voice/protocol/mod.rs",
+        "voice/protocol/responses.rs", "voice/storage.rs", "voice/websocket.rs",
+        "voice/sse.rs", "voice/capture.rs", "voice/desktop/device.rs", "voice/deepseek.rs",
     )
 }
 EXTRA_UI = "‹›鸣潮心月狐团子玄灵月蚀常态智谱"
@@ -81,7 +80,7 @@ def scanned_characters() -> str:
     for source in SOURCES:
         files = sorted(source.rglob("*.rs")) if source.is_dir() else [source]
         for path in files:
-            if path in VOICE_FONT_SOURCES:
+            if path in VOICE_BACKEND_SOURCES:
                 continue
             text = path.read_text(encoding="utf-8")
             for match in literal.finditer(text):

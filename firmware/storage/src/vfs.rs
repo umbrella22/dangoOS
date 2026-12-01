@@ -373,6 +373,30 @@ impl Vfs {
 
     // ---- whole files --------------------------------------------------------
 
+    /// Read a file of a known size directly into its final allocation.
+    pub fn read_file_exact(&mut self, path: &str, size: usize) -> Result<Vec<u8>, Errno> {
+        let fd = self.open(path, OpenFlags::READ)?;
+        let result = (|| {
+            let mut out = Vec::new();
+            out.try_reserve_exact(size).map_err(|_| Errno::NOMEM)?;
+            out.resize(size, 0);
+            let mut rest = out.as_mut_slice();
+            while !rest.is_empty() {
+                let n = self.read(fd, rest)?;
+                if n == 0 {
+                    return Err(Errno::IO);
+                }
+                rest = &mut rest[n..];
+            }
+            if self.read(fd, &mut [0])? != 0 {
+                return Err(Errno::FBIG);
+            }
+            Ok(out)
+        })();
+        let closed = self.close(fd);
+        result.and_then(|out| closed.map(|()| out))
+    }
+
     pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Errno> {
         let fd = self.open(path, OpenFlags::READ)?;
         let mut out = Vec::new();

@@ -612,6 +612,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
             }
             runtime.begin_shutdown();
         }
+        voice_sync.poll(&mut app, &mut ui, &mut runtime, now_ms);
         if app.page() != last_page {
             crate::shell::lifecycle::device::apply(
                 last_page,
@@ -627,7 +628,6 @@ pub async fn ui_task(mut plane: PlaneUi) {
             last_page = app.page();
         }
         let preferences = settings_sync.poll(&mut app, &mut ui, port.is_busy(), &mut frames, radio);
-        voice_sync.poll(&mut app, &mut ui, now_ms);
 
         if lua::take_lvgl_release() || !is_lua_page(app.page()) || buttons::shutdown_requested() {
             release_lua_native(&mut lua_lvgl);

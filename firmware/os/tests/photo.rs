@@ -18,7 +18,6 @@ use std::{
 };
 unsafe extern "C" {
     static lv_label_class: sys::lv_obj_class_t;
-    static lv_button_class: sys::lv_obj_class_t;
 }
 static NOW: AtomicU64 = AtomicU64::new(1_000_000);
 static X: AtomicI32 = AtomicI32::new(0);
@@ -125,12 +124,9 @@ impl Harness {
         self.tap(point.0, point.1);
     }
     fn first_tile(&mut self) {
-        let point = unsafe {
-            find_button(sys::lv_screen_active())
-                .map(|p| center(p))
-                .expect("grid button")
-        };
-        self.tap(point.0, point.1);
+        // Tap the top-left visible tile. Recycled offscreen tiles may have
+        // different native child creation order after a scroll.
+        self.tap(80, 100);
     }
 }
 unsafe fn center(p: *mut sys::lv_obj_t) -> (i32, i32) {
@@ -149,19 +145,6 @@ unsafe fn find_label(p: *mut sys::lv_obj_t, text: &str) -> Option<*mut sys::lv_o
         }
         for i in 0..sys::lv_obj_get_child_count(p) {
             if let Some(found) = find_label(sys::lv_obj_get_child(p, i as i32), text) {
-                return Some(found);
-            }
-        }
-        None
-    }
-}
-unsafe fn find_button(p: *mut sys::lv_obj_t) -> Option<*mut sys::lv_obj_t> {
-    unsafe {
-        if sys::lv_obj_check_type(p, &lv_button_class) {
-            return Some(p);
-        }
-        for i in 0..sys::lv_obj_get_child_count(p) {
-            if let Some(found) = find_button(sys::lv_obj_get_child(p, i as i32)) {
                 return Some(found);
             }
         }
@@ -236,8 +219,13 @@ fn populate(root: &Path, fixtures: &Path) {
                     });
                 }
             }
-            let rgb = os::services::camera::image::rgb888(&uyvy, 640, 480, false).unwrap();
-            app_host::jpeg::encode_rgb888(640, 480, &rgb, 85).unwrap()
+            let mut jpeg = Vec::new();
+            os::services::camera::image::encode_jpeg(&uyvy, 640, 480, false, 85, &mut |chunk| {
+                jpeg.extend_from_slice(chunk);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+            jpeg
         } else {
             fs::read(fixtures.join(source)).unwrap()
         };
@@ -326,6 +314,10 @@ fn photo_navigation_deletion_and_cleanup() {
         .borrow()
         .iter()
         .any(|l| l.contains("found 27 image(s)")));
+    assert!(
+        h.service.object_count() < 50,
+        "only the viewport and overscan rows are mounted"
+    );
     capture(&out, "01-grid-native-images", &pixels);
     let scroll = unsafe { find_scroll(sys::lv_screen_active()).expect("scrollable grid") };
     h.press(400, 400, 100);

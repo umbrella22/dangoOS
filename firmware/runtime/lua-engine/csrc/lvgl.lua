@@ -24,7 +24,7 @@ function lvgl.screen()return handle(call('screen'))end
 for _,kind in ipairs({'object','container','label','button','canvas','image','msgbox'}) do
     lvgl[kind]=function(parent,opts)return handle(call('create',{kind,parent and id(parent) or 0,opts or {}}))end
 end
-for _,name in ipairs({'set_size','set_pos','get_size','get_pos','align','is_valid','set_style','set_flex','set_scroll','set_text','load','clean','delete','close','close_async','add_flag','clear_flag','move_foreground','fill_bg','set_px','get_px','set_pivot','set_rotation'}) do
+for _,name in ipairs({'set_size','set_pos','get_size','get_pos','align','is_valid','set_style','set_flex','set_scroll','get_scroll_y','set_text','load','clean','delete','close','close_async','add_flag','clear_flag','move_foreground','fill_bg','set_px','get_px','set_pivot','set_rotation'}) do
     methods[name]=function(self,...)return call(name,{id(self),...})end
 end
 function methods:set_rgb565_data(bytes,order)return call('set_rgb565_data',{id(self),order or 'le'},bytes)end

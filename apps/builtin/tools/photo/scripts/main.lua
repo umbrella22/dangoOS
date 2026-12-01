@@ -43,6 +43,7 @@ local current_index = 1
 local view_mode = "grid"
 local grid_generation = 0
 local thumbnail_jobs = {}
+local refresh_grid
 
 -- 5. Helpers
 local function reject_path_part(name, value)
@@ -294,6 +295,7 @@ end
 
 local function clear_thumbnail_jobs()
     thumbnail_jobs = {}
+    refresh_grid = nil
 end
 
 local function queue_thumbnail_job(tile, file, index, tile_w, tile_h, generation)
@@ -373,15 +375,18 @@ show_grid = function()
         pad_row = GRID_GAP,
         pad_column = GRID_GAP,
     })
-    grid:set_flex({ flow = "row_wrap", main = "start", cross = "start", track = "start" })
     grid:set_scroll({ dir = "ver", scrollbar = "auto" })
 
     local columns = 3
     local tile_w = math.max(62, ((width - 16) - GRID_GAP * (columns - 1)) // columns)
     local tile_h = math.max(58, math.floor(tile_w * 0.78))
 
-    for i, file in ipairs(image_files) do
+    local pitch = tile_h + GRID_GAP
+    local function make_tile(i)
+        local file = image_files[i]
         local tile = lvgl.button(grid, {
+            x = ((i - 1) % columns) * (tile_w + GRID_GAP),
+            y = ((i - 1) // columns) * pitch,
             w = tile_w,
             h = tile_h,
             radius = 4,
@@ -401,7 +406,46 @@ show_grid = function()
             text_color = "#aeb8c4",
         })
         queue_thumbnail_job(tile, file, i, tile_w, tile_h, grid_generation)
+        return tile
     end
+
+    -- Older firmware can still run an independently installed Photo update.
+    if type(grid.get_scroll_y) ~= "function" then
+        for i = 1, #image_files do make_tile(i) end
+        return
+    end
+
+    local rows = (#image_files + columns - 1) // columns
+    local extent = lvgl.object(grid, {
+        x = 0, y = (rows - 1) * pitch + tile_h - 1, w = 1, h = 1,
+        bg_opa = 0, border_width = 0, pad = 0,
+    })
+    extent:clear_flag("CLICKABLE")
+    local tiles = {}
+    local last_first, last_end
+    local function update_window()
+        refresh_grid = nil
+        local y = math.max(0, grid:get_scroll_y())
+        local first_row = math.min(rows - 1, math.max(0, y // pitch - 1))
+        local last_row = math.min(rows - 1, (y + height - 51) // pitch + 1)
+        local first, last = first_row * columns + 1, math.min(#image_files, (last_row + 1) * columns)
+        if first == last_first and last == last_end then return end
+        last_first, last_end = first, last
+        for i, tile in pairs(tiles) do
+            if i < first or i > last then
+                tile:delete()
+                tiles[i] = nil
+            end
+        end
+        for j = #thumbnail_jobs, 1, -1 do
+            if not tiles[thumbnail_jobs[j].index] then table.remove(thumbnail_jobs, j) end
+        end
+        for i = first, last do
+            if not tiles[i] then tiles[i] = make_tile(i) end
+        end
+    end
+    grid:on("scroll", function() refresh_grid = update_window end)
+    update_window()
 end
 
 show_fullscreen = function(index)
@@ -585,6 +629,7 @@ local function run()
     local deadline_ms = system.millis() + ctx.run_time_ms
     while system.millis() < deadline_ms do
         lvgl.process_events(EVENT_POLL_MS)
+        if refresh_grid then refresh_grid() end
         pump_thumbnail_jobs(1)
     end
     print(string.format("%s done images=%d", TAG, #image_files))

@@ -303,13 +303,16 @@ def read_voice_resource(path, font=False):
             config = json.loads(data)
             if config.get("schema") != 1:
                 raise ValueError()
-            for name, scheme in [("asr", "wss"), ("chat", "https")]:
-                endpoint = config[name]
-                url = urlsplit(endpoint["url"])
-                if url.scheme != scheme or not url.hostname or url.username is not None or url.fragment:
-                    raise ValueError()
-                if not all(isinstance(endpoint[key], str) and endpoint[key] for key in ("api_key", "model")):
-                    raise ValueError()
+            # Firmware accepts only DeepSeek's official Responses endpoint; its
+            # key also authorizes batch ASR and TTS. A legacy "asr" is ignored.
+            endpoint = config["chat"]
+            url = urlsplit(endpoint["url"])
+            if not (url.scheme == "https" and url.hostname == "api.deepseek.com" and url.port in (None, 443)
+                    and url.username is None and url.path in ("/responses", "/v1/responses")
+                    and not url.query and not url.fragment and url.geturl() == endpoint["url"]):
+                raise ValueError()
+            if not all(isinstance(endpoint[key], str) and endpoint[key] for key in ("api_key", "model")):
+                raise ValueError()
         except (ValueError, TypeError, KeyError, AttributeError, UnicodeError):
             raise ValueError("invalid voice configuration; check schema, encrypted URLs, keys and models") from None
     return data

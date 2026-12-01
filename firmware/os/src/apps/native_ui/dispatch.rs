@@ -111,6 +111,7 @@ impl NativeUiService {
                     s::lv_obj_update_layout(p);
                     Ok(json!([s::lv_obj_get_x(p), s::lv_obj_get_y(p)]))
                 }
+                "get_scroll_y" => Ok(json!([s::lv_obj_get_scroll_y(p)])),
                 "set_size" => {
                     let (w, h) = (coord(&a[1])?, coord(&a[2])?);
                     if w < 1 || h < 1 {

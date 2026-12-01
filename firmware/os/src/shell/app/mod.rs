@@ -213,6 +213,9 @@ impl MosaicoApp {
         self.confirmation
     }
     pub fn go(&mut self, page: Page) {
+        self.navigate(page, true);
+    }
+    fn navigate(&mut self, page: Page, cancel_voice: bool) {
         if self.screen.get() == Screen::LowBattery {
             return;
         }
@@ -220,7 +223,7 @@ impl MosaicoApp {
         if page == self.page() {
             return;
         }
-        if self.page() == Page::App(AppId::Voice) {
+        if cancel_voice && self.page() == Page::App(AppId::Voice) {
             self.voice_action = Some(crate::services::voice::Command::Cancel);
         }
         let route = self.router.resolve(page, &self.registry);
@@ -236,10 +239,19 @@ impl MosaicoApp {
         &self.voice
     }
     pub fn set_voice(&mut self, snapshot: crate::services::voice::Snapshot) {
-        let entering = self.voice.session != snapshot.session
-            && snapshot.phase != crate::services::voice::Phase::Cancelled;
+        use crate::services::voice::Phase;
+        let entering = self.voice.session != snapshot.session && snapshot.phase != Phase::Cancelled;
+        let replying = |phase| matches!(phase, Phase::Replying | Phase::Speaking);
+        // Hand off once when the reply starts, and only from the voice page;
+        // afterwards the page stays reachable (and its cancel button usable).
+        let show_companion = replying(snapshot.phase)
+            && (entering
+                || (self.page() == Page::App(AppId::Voice) && !replying(self.voice.phase)));
         self.voice = snapshot;
-        if entering {
+        if show_companion {
+            // Home renders the activity while the turn continues in the voice service.
+            self.navigate(Page::Home, false);
+        } else if entering {
             self.go(Page::App(AppId::Voice));
         }
     }
@@ -402,18 +414,6 @@ impl App for MosaicoApp {
             AppMsg::VoiceToggle => {
                 if self.page() == Page::App(AppId::Voice) {
                     self.voice_action = Some(crate::services::voice::Command::Toggle);
-                }
-            }
-            AppMsg::VoicePage(forward) => {
-                if self.page() == Page::App(AppId::Voice) && !self.voice.phase.active() {
-                    let offset = if forward {
-                        self.voice.reply_start + self.voice.reply.len()
-                    } else {
-                        self.voice
-                            .reply_start
-                            .saturating_sub(crate::services::voice::WINDOW_BYTES)
-                    };
-                    self.voice_action = Some(crate::services::voice::Command::Page(offset));
                 }
             }
             AppMsg::VoiceCancel => {

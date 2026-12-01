@@ -1,9 +1,9 @@
 //! One owner for codec and I2S. File IO runs on the caller's thread; the DMA
 //! worker runs on an interrupt executor and never enters VFS or flash writes.
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String, sync::Arc, vec::Vec};
 use core::{
     cell::RefCell,
-    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
 };
 use embassy_futures::select::{select, Either};
 use embassy_sync::{
@@ -30,8 +30,12 @@ static CHANGED: AtomicBool = AtomicBool::new(false);
 static READY: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
+static STOP_EPOCH: AtomicU32 = AtomicU32::new(0);
+static CONTROL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 pub fn request_stop() {
+    STOP_EPOCH.fetch_add(1, Ordering::AcqRel);
     STOP.store(true, Ordering::Release);
+    CONTROL.signal(());
 }
 static STOPPED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static BT: Mutex<CriticalSectionRawMutex, RefCell<super::Bluetooth>> =
@@ -45,11 +49,8 @@ enum Source {
         id: u32,
         filter: crate::services::voice::capture::Downsample,
     },
-    Wave {
-        data: Vec<u8>,
-        offset: usize,
-        end: usize,
-    },
+    Speech(Arc<super::speech::Playback>),
+    Wave(super::wave_file::Audio),
     Record {
         data: Vec<u8>,
         frames: u32,
@@ -65,17 +66,51 @@ impl Request {
                 super::capture::close(id, result.err());
                 PENDING.store(false, Ordering::Release);
             }
+            Source::Speech(playback) => {
+                PENDING.store(false, Ordering::Release);
+                playback.complete(result);
+            }
             Source::Record { data, .. } => {
                 DONE.signal(result.and_then(|()| wav::finish_recording(self.format, data)))
             }
-            Source::Wave { .. } => DONE.signal(result.map(|()| Vec::new())),
+            Source::Wave(audio) => {
+                DONE.signal(result.and_then(|()| audio.result()).map(|()| Vec::new()))
+            }
         }
     }
+}
+pub fn start_speech(playback: Arc<super::speech::Playback>) -> Result<(), &'static str> {
+    // A failed previous stream has already stopped DMA. A new request runs
+    // the complete codec setup again, just like local WAV playback.
+    if !READY.load(Ordering::Acquire) || crate::services::power::button_task::shutdown_requested() {
+        return Err("音频服务未就绪");
+    }
+    if crate::services::radio::device::classic::state().enabled() {
+        return Err("请先关闭蓝牙音频再播放");
+    }
+    if PENDING.swap(true, Ordering::AcqRel) {
+        return Err("音频服务正忙");
+    }
+    STOP.store(false, Ordering::Release);
+    if REQUEST
+        .try_send(Request {
+            format: Format {
+                rate: super::speech::RATE,
+                channels: 1,
+            },
+            source: Source::Speech(playback),
+        })
+        .is_err()
+    {
+        PENDING.store(false, Ordering::Release);
+        return Err("音频请求队列正忙");
+    }
+    Ok(())
 }
 /// The voice session has initialized its bounded queue before reserving audio.
 /// Once queued, only the audio owner releases PENDING after stopping I2S.
 pub fn start_voice(id: u32) -> Result<(), &'static str> {
-    if !available() {
+    if !READY.load(Ordering::Acquire) {
         return Err("音频服务未就绪");
     }
     if crate::services::power::button_task::shutdown_requested() {
@@ -136,6 +171,7 @@ fn set_volume(value: u8, notify_remote: bool) {
         VOLUME.store(value, Ordering::Release);
         CHANGED.store(true, Ordering::Release);
         update(|s| s.volume = value);
+        CONTROL.signal(());
         if notify_remote {
             crate::services::radio::device::classic::volume_changed();
         }
@@ -145,6 +181,7 @@ pub fn mute(value: bool) {
     MUTED.store(value, Ordering::Release);
     CHANGED.store(true, Ordering::Release);
     update(|s| s.muted = value);
+    CONTROL.signal(());
 }
 /// The Classic lifecycle is the sole owner of queue installation and teardown.
 pub fn prepare_bluetooth_pcm() -> Result<(), &'static str> {
@@ -158,12 +195,26 @@ pub fn release_bluetooth_pcm() {
 }
 pub fn bluetooth_format(rate: u32, channels: u8) {
     BT.lock(|v| v.borrow_mut().set_format(rate, channels));
+    CONTROL.signal(());
 }
 pub fn bluetooth_active(on: bool) {
     BT.lock(|v| v.borrow_mut().set_active(on));
+    CONTROL.signal(());
 }
 pub fn bluetooth_pcm(bytes: &[u8]) {
-    BT.lock(|v| v.borrow_mut().push(bytes));
+    let ready = BT.lock(|v| {
+        let mut bt = v.borrow_mut();
+        let before = bt.queue.as_ref().map_or(0, PcmQueue::len);
+        bt.push(bytes);
+        bt.active
+            && bt.format.is_some_and(|format| {
+                let needed = bluetooth_prefill_frames(format);
+                before < needed && bt.queue.as_ref().is_some_and(|q| q.len() >= needed)
+            })
+    });
+    if ready {
+        CONTROL.signal(());
+    }
 }
 pub fn status() -> String {
     let s = snapshot();
@@ -177,7 +228,7 @@ pub async fn quiesce() -> bool {
     }
     bluetooth_active(false);
     STOPPED.reset();
-    STOP.store(true, Ordering::Release);
+    request_stop();
     embassy_time::with_timeout(embassy_time::Duration::from_secs(3), STOPPED.wait())
         .await
         .is_ok()
@@ -215,6 +266,7 @@ pub async fn execute(command: Command) -> String {
     if crate::services::radio::device::classic::state().enabled() {
         return "@err audio disable Bluetooth before local playback or recording".into();
     }
+    let epoch = STOP_EPOCH.load(Ordering::Acquire);
     if PENDING.swap(true, Ordering::AcqRel) {
         return "@err audio busy".into();
     }
@@ -225,35 +277,31 @@ pub async fn execute(command: Command) -> String {
         }
     }
     let _pending = Pending;
+    STOP.store(false, Ordering::Release);
     let verb = command.verb();
     let mut save = None;
+    let mut reader = None;
     let request = match command {
         Command::Play(path) => {
-            let data = match crate::platform::runtime::executors::services::run(move || {
-                fs::global::with(|v| {
-                    let stat = v.stat(&path)?;
-                    if stat.size > 8 * 1024 * 1024 {
-                        return Err(fs::Errno::FBIG);
-                    }
-                    v.read_file(&path)
-                })
+            use crate::platform::runtime::executors::services;
+            let started = Instant::now();
+            let opened = services::run(move || {
+                fs::global::with(|v| Ok(super::wave_file::open(v, &path, services::close_later)))
             })
-            .await
-            {
-                Ok(d) => d,
-                Err(_) => return "@err audio WAV read failed or larger than 8 MiB".into(),
+            .await;
+            let (format, audio, input) = match opened {
+                Ok(Ok(opened)) => opened,
+                Ok(Err(error)) => return format!("@err audio {error}"),
+                Err(_) => return "@err audio WAV read failed".into(),
             };
-            let wave = match wav::parse(&data) {
-                Ok(w) => w,
-                Err(e) => return format!("@err audio {e}"),
-            };
+            reader = Some(input);
+            log::info!(
+                "audio: WAV prefetch ready ms={}",
+                started.elapsed().as_millis()
+            );
             Request {
-                format: wave.format,
-                source: Source::Wave {
-                    data,
-                    offset: wave.offset,
-                    end: wave.offset + wave.bytes,
-                },
+                format,
+                source: Source::Wave(audio),
             }
         }
         Command::Record { path, ms } => {
@@ -274,10 +322,21 @@ pub async fn execute(command: Command) -> String {
     if crate::services::power::button_task::shutdown_requested() {
         return "@err audio shutdown pending".into();
     }
-    STOP.store(false, Ordering::Release);
     DONE.reset();
-    REQUEST.send(request).await;
-    match DONE.wait().await {
+    if !critical_section::with(|_| {
+        STOP_EPOCH.load(Ordering::Acquire) == epoch && REQUEST.try_send(request).is_ok()
+    }) {
+        return "@err audio cancelled".into();
+    }
+    let result = if let Some(mut reader) = reader {
+        match select(DONE.wait(), reader.prefetch()).await {
+            Either::First(result) => result,
+            Either::Second(()) => DONE.wait().await,
+        }
+    } else {
+        DONE.wait().await
+    };
+    match result {
         Ok(data) => {
             if let Some(path) = save {
                 let bytes = data.len();
@@ -320,6 +379,7 @@ async fn start(
     io: &mut Io,
     rate: u32,
     output: bool,
+    speech: bool,
 ) -> Result<Stream, &'static str> {
     update(|s| {
         s.state = State::Starting;
@@ -332,6 +392,10 @@ async fn start(
     // serviced while configuration waits; otherwise the finite silent priming
     // ring can stop before the first decoded frame reaches it.
     let mut discard = [0u8; 1024];
+    let started = Instant::now();
+    let mut last_pump = started;
+    let mut max_gap_ms = 0;
+    let mut primed = 0;
     let result = {
         let configure = async {
             codec
@@ -343,10 +407,13 @@ async fn start(
         };
         let mut configure = core::pin::pin!(configure);
         loop {
-            match select(configure.as_mut(), Timer::after_millis(2)).await {
+            match select(configure.as_mut(), stream.wait_for_activity()).await {
                 Either::First(result) => break result,
                 Either::Second(()) => {
-                    let _ = stream.fill(|_| 0);
+                    let now = Instant::now();
+                    max_gap_ms = max_gap_ms.max((now - last_pump).as_millis());
+                    last_pump = now;
+                    primed += stream.fill(|_| 0).1;
                     let _ = stream.receive(&mut discard);
                 }
             }
@@ -356,6 +423,23 @@ async fn start(
         io.stop(stream);
         let _ = codec.stop().await;
         return Err(e);
+    }
+    if speech {
+        // The codec needs MCLK for setup, but I2S TX uses a finite chain.
+        // Start a fresh chain after the shared I2C transactions finish so an
+        // exhausted silent priming transfer cannot strand the speech queue.
+        log::info!(
+            "audio: speech setup ms={} pump_gap_ms={max_gap_ms} primed_frames={primed}",
+            started.elapsed().as_millis(),
+        );
+        io.stop(stream);
+        stream = match io.start(rate) {
+            Ok(stream) => stream,
+            Err(error) => {
+                let _ = codec.stop().await;
+                return Err(error);
+            }
+        };
     }
     codec.amplifier(output);
     Ok(stream)
@@ -376,25 +460,16 @@ fn pump_stream(
             return 0;
         };
         match &mut r.source {
-            Source::Wave { data, offset, end } => {
-                let frame = r.format.frame_bytes();
-                let n = (out.len() / 4).min((*end - *offset) / frame);
-                for slot in out[..n * 4].chunks_exact_mut(4) {
-                    let l = i16::from_le_bytes([data[*offset], data[*offset + 1]]);
-                    let rr = if frame == 4 {
-                        i16::from_le_bytes([data[*offset + 2], data[*offset + 3]])
-                    } else {
-                        l
-                    };
-                    let mono = ((i32::from(l) + i32::from(rr)) / 2) as i16;
-                    slot[..2].copy_from_slice(&mono.to_le_bytes());
-                    slot[2..].copy_from_slice(&mono.to_le_bytes());
-                    *offset += frame;
-                }
-                exhausted = *offset == *end;
-                n * 4
+            Source::Wave(audio) => {
+                let (bytes, drained) = audio.fill(out);
+                exhausted = drained;
+                bytes
             }
-
+            Source::Speech(playback) => {
+                let (bytes, drained) = playback.fill(out);
+                exhausted = drained;
+                bytes
+            }
             Source::Record { .. } | Source::Voice { .. } => 0,
         }
     });
@@ -431,13 +506,17 @@ fn pump_stream(
             exhausted = true;
         }
     }
+    let playback_starved = !exhausted
+        && local
+            .as_ref()
+            .is_some_and(|r| matches!(r.source, Source::Speech(_) | Source::Wave(_)));
     let drops = BT.lock(|b| b.borrow().drops);
     update(|s| {
         s.tx_frames = s.tx_frames.saturating_add(tx as u32);
         s.rx_frames = s.rx_frames.saturating_add((rx / 4) as u32);
         s.overruns = drops;
         s.peak = peak;
-        if bt_mode && silence != 0 {
+        if (bt_mode || playback_starved) && silence != 0 {
             s.underruns = s.underruns.saturating_add(1);
         }
     });
@@ -484,7 +563,7 @@ pub async fn task(
                 s.error = None;
             });
             STOPPED.signal(());
-            Timer::after_millis(20).await;
+            select(REQUEST.ready_to_receive(), CONTROL.wait()).await;
             continue;
         }
         if STOP.swap(false, Ordering::AcqRel) {
@@ -541,8 +620,11 @@ pub async fn task(
                 bt_mode = local.is_none();
                 bt_epoch = target.0;
                 let recording = local.as_ref().is_some_and(Request::recording);
-                let output = !local.as_ref().is_some_and(Request::recording);
-                match start(&mut codec, &mut io, rate, output).await {
+                let output = !recording;
+                let speech = local
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.source, Source::Speech(_)));
+                match start(&mut codec, &mut io, rate, output, speech).await {
                     Ok(mut s) => {
                         if recording {
                             // The ADC and RX ring have been running throughout
@@ -616,9 +698,12 @@ pub async fn task(
                 }
                 // Drain the final TX descriptors before stopping the amplifier.
                 if exhausted && !local.as_ref().is_some_and(Request::recording) {
-                    let periods = (2_048_000u32 / snapshot().rate.max(1) + 12) / 2;
-                    for _ in 0..periods {
-                        Timer::after_millis(2).await;
+                    let drain_until = Instant::now()
+                        + embassy_time::Duration::from_millis(
+                            Stream::tx_buffer_ms(snapshot().rate) + 12,
+                        );
+                    while Instant::now() < drain_until {
+                        s.wait_for_activity().await;
                         s.fill(|_| 0);
                         let _ = s.receive(&mut scratch);
                     }
@@ -676,6 +761,10 @@ pub async fn task(
                 update(|s| s.error = Some(e));
             }
         }
-        Timer::after_millis(2).await;
+        if let Some(s) = stream.as_mut() {
+            s.wait_for_activity().await;
+        } else {
+            select(REQUEST.ready_to_receive(), CONTROL.wait()).await;
+        }
     }
 }

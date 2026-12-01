@@ -52,6 +52,9 @@ impl Frames {
         pending_management: bool,
         preferences: crate::services::settings::device::Preferences,
     ) {
+        if self.slide == Slide::Idle {
+            port.discard_snapshot();
+        }
         // ---- render into a free slot, then hand the frame to the plane ----
         let rendered_before_tick = control.rendered_frames();
         #[cfg(feature = "display-metrics")]
@@ -243,8 +246,13 @@ fn step_slide(
     match slide {
         Slide::Idle => Slide::Idle,
         Slide::Pending(direction) => {
-            if !port.snapshot() {
+            if port.slide_busy() {
                 return slide;
+            }
+            if !port.snapshot() {
+                // A fragmented heap can still show the destination normally.
+                port.invalidate_all();
+                return Slide::Idle;
             }
             // Navigation can mark the view dirty after this loop's regular
             // drain (diagnostics and behavior commands do this). Reconcile before

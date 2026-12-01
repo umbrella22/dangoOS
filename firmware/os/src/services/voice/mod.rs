@@ -1,9 +1,12 @@
-//! One button-defined voice turn: bounded capture, realtime transcription,
-//! then a streamed text answer. Audio and UI keep their existing sole owners.
+//! One button-defined voice turn: bounded capture, DeepSeek batch
+//! transcription, a streamed answer, then TTS playback. Audio and UI keep their
+//! existing sole owners.
 use alloc::string::String;
 
 pub mod capture;
 pub mod config;
+#[cfg(any(test, target_os = "none"))]
+mod deepseek;
 pub mod desktop;
 #[cfg(target_os = "none")]
 pub(crate) mod device;
@@ -12,11 +15,10 @@ mod network;
 pub mod protocol;
 pub mod sse;
 pub mod storage;
-pub mod websocket;
 
 pub const TRANSCRIPT_BYTES: usize = 1024;
 pub use voice_session::WINDOW_BYTES;
-pub const MAX_RECORDING_MS: u64 = 30_000;
+pub const MAX_RECORDING_MS: u64 = 60_000;
 pub const MIN_RECORDING_MS: u64 = 300;
 
 // Share object lookup across constant keys; LTO otherwise duplicates the map
@@ -44,6 +46,7 @@ pub enum Phase {
     Listening,
     Transcribing,
     Replying,
+    Speaking,
     Done,
     Cancelled,
     Error,
@@ -52,7 +55,11 @@ impl Phase {
     pub const fn active(self) -> bool {
         matches!(
             self,
-            Self::Preparing | Self::Listening | Self::Transcribing | Self::Replying
+            Self::Preparing
+                | Self::Listening
+                | Self::Transcribing
+                | Self::Replying
+                | Self::Speaking
         )
     }
     pub const fn name(self) -> &'static str {
@@ -62,6 +69,7 @@ impl Phase {
             Self::Listening => "listening",
             Self::Transcribing => "transcribing",
             Self::Replying => "replying",
+            Self::Speaking => "speaking",
             Self::Done => "done",
             Self::Cancelled => "cancelled",
             Self::Error => "error",

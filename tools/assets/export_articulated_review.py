@@ -48,7 +48,9 @@ def main():
             cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s','960x600','-r','25','-i','-','-an','-c:v','libx264','-preset','fast','-crf','19','-pix_fmt','yuv420p','-movflags','+faststart',str(dest)]
             proc=subprocess.Popen(cmd,stdin=subprocess.PIPE)
             for n in [0]*8+list(range(len(trace)))+[len(trace)-1]*15:
-                f=trace[n];im=Image.open(source/f"{f['frame']:04}.ppm").convert('RGB')
+                f=trace[n]
+                frame = source / f"{f['frame']:04}.png"
+                im = Image.open(frame if frame.exists() else frame.with_suffix('.ppm')).convert('RGB')
                 result=frame(im,f,identity,case);proc.stdin.write(result.tobytes())
                 if identity=='default' and case=='fall' and f['at_ms']==1080:result.save(out/'poster.png')
             proc.stdin.close()

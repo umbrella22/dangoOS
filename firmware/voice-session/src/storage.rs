@@ -251,6 +251,19 @@ impl Session {
     pub fn total(&self) -> usize {
         self.committed
     }
+    /// Read the final assistant round after SSE validation (or a desktop reply),
+    /// at most `limit` bytes ending on a character boundary. A preceding tool
+    /// round may also have contributed text to the archive.
+    pub fn final_text(&self, v: &mut Vfs, limit: usize) -> Result<String, &'static str> {
+        let start = self.reply.round_start();
+        let bytes = self.committed.checked_sub(start).ok_or(IO)?;
+        let fd = self.fd.ok_or(IO)?;
+        let text = read_fd(v, fd, start, self.committed, bytes.min(limit))?;
+        if text.start != start || text.text.len() > limit {
+            return Err("语音记录文字损坏");
+        }
+        Ok(text.text)
+    }
     #[inline(never)]
     pub fn window(&self) -> Result<Window, &'static str> {
         // Reading the active writer flushes LittleFS's append cache and makes

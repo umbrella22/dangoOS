@@ -121,7 +121,8 @@ fn read(v: &mut Vfs, path: &str, max: usize) -> Result<Vec<u8>, String> {
     if meta.kind != Kind::File || meta.size as usize > max {
         return Err(format!("{path}: file type/size"));
     }
-    v.read_file(path).map_err(|e| format!("{path}: {e}"))
+    v.read_file_exact(path, meta.size as usize)
+        .map_err(|e| format!("{path}: {e}"))
 }
 pub fn load_dir(v: &mut Vfs, dir: &str, id: &str) -> Result<Rc<Skin>, String> {
     valid_id(id)?;

@@ -1,7 +1,7 @@
 //! Root traversal, precedence, file reads and launcher ordering.
 use super::{
-    id_is_valid, missing_modules, parse_manifest, AppEntry, IconCache, LuaApp, Origin, Registry,
-    MANIFEST, MANIFEST_MAX_BYTES, MAX_APPS, ROOTS, SCAN_MAX_BYTES, SHARED_LUA_DIRS,
+    id_is_valid, missing_modules, parse_manifest, AppEntry, IconCache, LuaApp, Manifest, Origin,
+    Registry, MANIFEST, MANIFEST_MAX_BYTES, MAX_APPS, ROOTS, SCAN_MAX_BYTES, SHARED_LUA_DIRS,
 };
 use ::fs::{Kind, Vfs};
 use alloc::{format, string::String, vec::Vec};
@@ -70,8 +70,42 @@ pub(crate) fn read_text(vfs: &mut Vfs, path: &str, max: u32) -> Result<String, S
     if meta.size > max {
         return Err(format!("{path} is larger than {max} bytes"));
     }
-    let bytes = vfs.read_file(path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = vfs
+        .read_file_exact(path, meta.size as usize)
+        .map_err(|e| format!("{path}: {e}"))?;
     String::from_utf8(bytes).map_err(|_| format!("{path} is not UTF-8"))
+}
+
+fn manifest(vfs: &mut Vfs, dir: &str, id: &str) -> Result<Manifest, String> {
+    let text = read_text(vfs, &format!("{dir}/{MANIFEST}"), MANIFEST_MAX_BYTES)?;
+    parse_manifest(&text, id)
+}
+
+fn entry_file(vfs: &mut Vfs, dir: &str, manifest: &Manifest) -> Result<(String, u32), String> {
+    let path = format!("{dir}/{}", manifest.entry);
+    match vfs.stat(&path) {
+        Ok(meta) if meta.kind == Kind::File => Ok((path, meta.size)),
+        _ => Err(format!("entry {path} missing")),
+    }
+}
+
+/// Look up a single package. Uninstall addresses the downloaded copy, including
+/// a hidden one. Clear-data follows the visible app when two roots share an id.
+pub(crate) fn installed_origin(vfs: &mut Vfs, id: &str, removing: bool) -> Option<Origin> {
+    let mut hidden = None;
+    for (root, origin) in ROOTS {
+        let dir = format!("{root}/{id}");
+        let Ok(package) = manifest(vfs, &dir, id) else {
+            continue;
+        };
+        if entry_file(vfs, &dir, &package).is_ok() {
+            if removing || package.visible {
+                return Some(origin);
+            }
+            hidden.get_or_insert(origin);
+        }
+    }
+    hidden
 }
 
 fn load_dir(
@@ -81,23 +115,18 @@ fn load_dir(
     origin: Origin,
     icons: &mut IconCache,
 ) -> Result<Option<AppEntry>, String> {
-    let text = read_text(vfs, &format!("{dir}/{MANIFEST}"), MANIFEST_MAX_BYTES)?;
-    let m = parse_manifest(&text, name)?;
+    let m = manifest(vfs, dir, name)?;
     if !m.visible {
         return Ok(None);
     }
-    let entry = format!("{dir}/{}", m.entry);
-    match vfs.stat(&entry) {
-        Ok(meta) if meta.kind == Kind::File => {}
-        _ => return Err(format!("entry {entry} missing")),
-    }
+    let (entry, size) = entry_file(vfs, dir, &m)?;
     let selected = if cfg!(feature = "ts-engine") {
         ".etb"
     } else {
         ".lua"
     };
     let source = if entry.ends_with(".lua") {
-        scan_prefix(vfs, &entry)
+        scan_prefix(vfs, &entry, size)
     } else {
         String::new()
     };
@@ -143,11 +172,11 @@ fn is_file(vfs: &mut Vfs, path: &str) -> bool {
 }
 
 /// The start of the entry script, for [`missing_modules`].
-fn scan_prefix(vfs: &mut Vfs, path: &str) -> String {
+fn scan_prefix(vfs: &mut Vfs, path: &str, size: u32) -> String {
     let Ok(fd) = vfs.open(path, ::fs::OpenFlags::READ) else {
         return String::new();
     };
-    let mut buf = alloc::vec![0u8; SCAN_MAX_BYTES as usize];
+    let mut buf = alloc::vec![0u8; size.min(SCAN_MAX_BYTES) as usize];
     let mut len = 0;
     while len < buf.len() {
         match vfs.read(fd, &mut buf[len..]) {
@@ -157,5 +186,6 @@ fn scan_prefix(vfs: &mut Vfs, path: &str) -> String {
     }
     let _ = vfs.close(fd);
     buf.truncate(len);
-    String::from_utf8_lossy(&buf).into_owned()
+    String::from_utf8(buf)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }

@@ -9,9 +9,10 @@ pub fn prefix(config: &Config) -> String {
         json_string(&config.prompt)
     )
 }
+/// Every round, including tool follow-ups, requests explicit high reasoning.
 pub fn suffix() -> String {
     format!(
-        "],\"stream\":true,\"store\":false,\"tools\":{}}}",
+        "],\"stream\":true,\"store\":false,\"reasoning\":{{\"effort\":\"high\"}},\"tools\":{}}}",
         voice_session::agent::TOOLS
     )
 }
@@ -29,8 +30,7 @@ mod tests {
         let model = "voice\"\\模型";
         let config = Config::parse(&serde_json::to_vec(&json!({
             "schema":1,
-            "asr":{"url":"wss://asr.example/realtime","api_key":"asr-key","model":"asr"},
-            "chat":{"url":"https://chat.example:8443/gateway/v1/responses?route=voice","api_key":"chat-key","model":model},
+            "chat":{"url":"https://api.deepseek.com/v1/responses","api_key":"chat-key","model":model},
             "system_prompt":"quote: \" slash: \\ newline:\n"
         })).unwrap()).unwrap();
         let text = "第一行\n\"第二行\"\\🙂";
@@ -38,16 +38,14 @@ mod tests {
         let body = format!("{}{}{}", prefix(&config), context, suffix());
         let request = format!("{}{}", head(&config, body.len()), body);
         let (headers, body) = request.split_once("\r\n\r\n").unwrap();
-        assert!(headers.starts_with(
-            "POST /gateway/v1/responses?route=voice HTTP/1.1\r\nHost: chat.example:8443\r\n"
-        ));
+        assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\nHost: api.deepseek.com"));
         assert!(headers.contains("Authorization: Bearer chat-key\r\n"));
         assert!(!headers.contains("asr-key"));
         assert!(headers.contains(&format!("Content-Length: {}\r\n", body.len())));
         let body: Value = serde_json::from_str(body).unwrap();
         assert_eq!(
             body,
-            json!({"model":model,"instructions":config.prompt,"input":[{"type":"message","role":"user","content":text}],"stream":true,"store":false,"tools":serde_json::from_str::<Value>(voice_session::agent::TOOLS).unwrap()})
+            json!({"model":model,"instructions":config.prompt,"input":[{"type":"message","role":"user","content":text}],"stream":true,"store":false,"reasoning":{"effort":"high"},"tools":serde_json::from_str::<Value>(voice_session::agent::TOOLS).unwrap()})
         );
     }
 }
