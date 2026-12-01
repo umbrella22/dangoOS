@@ -44,6 +44,8 @@ pub struct TransferStats {
     /// Source bytes bypassing staging; zero in the internal-staging pipeline.
     pub direct_bytes: u32,
     pub windows: u32,
+    pub retries: u32,
+    pub fifo_errors: u32,
     pub pack_us: u64,
     pub transfer_us: u64,
     /// Software timestamp immediately before submitting the first pixel DMA.
@@ -429,11 +431,6 @@ impl Display<Async> {
         bytes: &[u8],
         pack_next: impl core::future::Future<Output = T>,
     ) -> Result<T, Error> {
-        #[cfg(feature = "display-metrics")]
-        {
-            stats.bytes += bytes.len() as u32;
-            stats.windows += 1;
-        }
         let xs = [
             (window.x0 >> 8) as u8,
             window.x0 as u8,
@@ -451,10 +448,14 @@ impl Display<Async> {
         Self::write_reg_on(spi, faulted, CMD_CASET, &xs).await?;
         Self::write_reg_on(spi, faulted, CMD_RASET, &ys).await?;
         #[cfg(feature = "display-metrics")]
-        if stats.first_submit_us == 0 {
-            stats.first_submit_us = esp_hal::time::Instant::now()
-                .duration_since_epoch()
-                .as_micros();
+        {
+            stats.bytes += bytes.len() as u32;
+            stats.windows += 1;
+            if stats.first_submit_us == 0 {
+                stats.first_submit_us = esp_hal::time::Instant::now()
+                    .duration_since_epoch()
+                    .as_micros();
+            }
         }
         let clocked_pack = async {
             // This future is polled after the transfer future starts its DMA,
@@ -506,6 +507,7 @@ impl Display<Async> {
         #[cfg(feature = "display-metrics")]
         {
             let elapsed = transfer_started.elapsed().as_micros();
+            stats.fifo_errors += u32::from(fifo_error);
             stats.transfer_us += elapsed;
             let raw_minimum = bytes.len() as u64 * 2_000_000 / u64::from(SPI_CLOCK_HZ);
             if elapsed < raw_minimum {
@@ -524,6 +526,11 @@ impl Display<Async> {
         #[cfg(not(feature = "display-metrics"))]
         let _ = clock;
         result.map(|()| next)
+    }
+
+    #[cfg(feature = "display-metrics")]
+    pub fn record_retry(&mut self) {
+        self.stats.retries += 1;
     }
 
     #[cfg(feature = "display-metrics")]

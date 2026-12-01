@@ -8,9 +8,7 @@ mod packing;
 pub const MAX_DMA_BYTES: usize = 32_736;
 
 /// Per-buffer internal reservation; two buffers overlap packing with DMA.
-#[cfg(any(target_os = "none", test))]
-pub(crate) const STAGING_BYTES: usize = 16 * 1024;
-#[cfg(any(target_os = "none", test))]
+pub const STAGING_BYTES: usize = 16 * 1024;
 const _: () = assert!(STAGING_BYTES <= MAX_DMA_BYTES);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

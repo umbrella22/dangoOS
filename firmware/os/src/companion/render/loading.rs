@@ -1,6 +1,14 @@
 //! The same static placeholder used before and between character loads.
 //! Decodes directly into the existing frame lease without a heap allocation.
+use super::{H, VIEW_ORIGIN, W};
 use crate::companion::render::{data, PIXELS};
+
+pub(crate) const BOUNDS: board_s31::geometry::DirtyRect = board_s31::geometry::DirtyRect {
+    x0: VIEW_ORIGIN.0 as u16,
+    y0: VIEW_ORIGIN.1 as u16,
+    x1: (VIEW_ORIGIN.0 + W - 1) as u16,
+    y1: (VIEW_ORIGIN.1 + H - 1) as u16,
+};
 
 pub fn render(out: &mut [u16]) {
     assert_eq!(out.len(), PIXELS);

@@ -257,6 +257,15 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
                     continue;
                 }
             };
+        if let Err(error) = crate::services::audio::task::prepare_bluetooth_pcm() {
+            retry.failed(Instant::now().as_millis());
+            STATE.store(5, Ordering::Release);
+            startup_reply(
+                startup_request,
+                format!("@err bt {error}; recovery deferred"),
+            );
+            continue;
+        }
         log::info!("classic: controller enabled; starting Bluedroid A2DP sink");
 
         host_op(1);
@@ -448,6 +457,7 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
             Timer::after_millis(1).await;
         }
         // Controller teardown is reached only after host deinit succeeded.
+        crate::services::audio::task::release_bluetooth_pcm();
         drop(controller);
         drop(lifecycle);
         HCI.lock(|q| q.borrow_mut().clear());

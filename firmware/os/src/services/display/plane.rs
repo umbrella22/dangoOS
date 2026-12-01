@@ -3,8 +3,8 @@
 //! The fox widget composes the character, movement and link icons into a
 //! full-panel frame in a two-slot
 //! [`CanvasPool`](crate::services::display::canvas_pool::CanvasPool), and this task
-//! uploads the newest frame at the panel origin. There is no damage union
-//! and no old-position clear: the rectangle never changes.
+//! uploads the old and new character bounds from the newest lease. Only
+//! successful panel uploads establish the reference for the next frame.
 //!
 //! # Ownership and overlap
 //!
@@ -25,9 +25,8 @@
 //!
 //! Off the home page the frame is LVGL's full-screen shadow
 //! ([`Frame::Screen`]) placed at the panel origin, and only its damaged
-//! rectangle is uploaded. Coming back home, the first fox job asks for
-//! `clear_outside`. Every Home frame already restores the complete viewport
-//! from one lease, including the background and link icons.
+//! regions are uploaded. The first Home frame after a page change, standby or
+//! failed upload restores the whole viewport, including the link icons.
 //!
 //! The panel brightness follows [`set_brightness`] (Settings); the target is
 //! applied after the next completed upload.
@@ -174,6 +173,9 @@ impl PlaneUi {
                     }
                     _ => None,
                 };
+            } else if matches!(job.canvas, Frame::Screen(_)) {
+                // A replaced Home/slide may itself have displaced a shadow update.
+                job.damage = None;
             }
         }
 
@@ -247,6 +249,7 @@ async fn run_plane(
     let mut full_after_wake = false;
     let mut restored_cycle = 0;
     let mut pending_screen = Damage::new();
+    let mut home_panel = crate::companion::HomePanel::default();
     #[cfg(feature = "display-metrics")]
     super::diagnostics::sample_te(&mut te).await;
     #[cfg(feature = "display-metrics")]
@@ -275,6 +278,7 @@ async fn run_plane(
             Either::First(sleep) => {
                 // Return every queued canvas lease before acknowledging standby.
                 JOBS.reset();
+                home_panel = Default::default();
                 let cycle = crate::services::power::coordinator::cycle();
                 let result = if sleep {
                     panel.sleep_in().await
@@ -315,7 +319,6 @@ async fn run_plane(
         if sleeping {
             continue;
         }
-        let home = matches!(job.canvas, Frame::Pool(_));
         if full_after_wake {
             job.damage = None;
             job.clear_outside = matches!(job.canvas, Frame::Pool(_));
@@ -353,10 +356,12 @@ async fn run_plane(
             x1: canvas_w - 1,
             y1: canvas_h - 1,
         };
-        // Home movement can reach any edge of the panel. Publish its complete
-        // composed viewport, including icons, in one row-major upload.
-        let damage = if home {
-            Damage::from(full)
+        let home = match &job.canvas {
+            Frame::Pool(lease) => lease.home_frame(),
+            _ => None,
+        };
+        let damage = if matches!(job.canvas, Frame::Pool(_)) {
+            home_panel.damage(home, job.clear_outside)
         } else {
             job.damage.unwrap_or_else(|| Damage::from(full))
         };
@@ -462,6 +467,8 @@ async fn run_plane(
         }
 
         crate::services::power::button_task::frame_uploaded(job.shutdown_sleep, completed);
+        // A failed window can leave a mixture of two frames on the panel.
+        home_panel.finished(home, completed);
         if job.shutdown_low_battery {
             crate::services::power::button_task::warning_uploaded(completed);
         }
@@ -484,8 +491,8 @@ async fn run_plane(
             } else {
                 pending_screen.merge(job.damage.unwrap_or_else(Damage::full));
             }
-        } else if completed {
-            // A cached LVGL page must cover the whole panel after Home or a slide.
+        } else {
+            // Even a failed Home/slide may have overwritten part of the LVGL page.
             pending_screen = Damage::full();
         }
         #[cfg(feature = "display-metrics")]
@@ -499,14 +506,14 @@ async fn run_plane(
             };
             // Each line fits the console's 158-byte text budget at device uptime.
             info!(
-                "display.frame id={} kind={} rgb888={} ok={} start={} end={} te={}",
+                "display.frame id={} kind={} rgb888={} ok={} start={} end={} te={} retries={} fifo={}",
                 frame_id,
                 kind,
                 PANEL_FORMAT.bytes_per_pixel() == 3,
                 completed,
                 started_us,
                 crate::platform::runtime::time::now_us(),
-                te_us
+                te_us, stats.retries, stats.fifo_errors
             );
             info!("display.cost id={} bytes={} direct={} windows={} pack={} transfer={} pixel={} offset={}",
                 frame_id, stats.bytes, stats.direct_bytes, stats.windows, stats.pack_us,
@@ -563,6 +570,8 @@ async fn upload(
     };
     let mut result = panel.write_pixels_async(dst, area, source).await;
     if result.is_err() {
+        #[cfg(feature = "display-metrics")]
+        panel.record_retry();
         result = panel.write_pixels_async(dst, area, source).await;
     }
     if let Err(error) = result {

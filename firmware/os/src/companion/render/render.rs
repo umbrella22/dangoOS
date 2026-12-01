@@ -12,6 +12,8 @@ use crate::companion::render::skin::Skin;
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
+use board_s31::geometry::DirtyRect;
+use core::ops::Range;
 
 use super::encode_rgb565;
 use super::scene::ArticulatedLayer;
@@ -64,25 +66,18 @@ fn sample(position: f32) -> Sample {
 
 /// Horizontal filtering of one source row. Reused as the next output row's
 /// top row during breathing, instead of doing the same palette reads twice.
-/// Returns whether the row is entirely black.
 fn sample_row(
     indices: &[u8],
     source_y: i32,
     colors: &[u32; 256],
     xlut: &[Sample],
     out: &mut [u32],
-) -> bool {
+) {
     if source_y < 0 || source_y >= H as i32 {
         out.fill(0);
-        return true;
+        return;
     }
     let row = &indices[source_y as usize * W..(source_y as usize + 1) * W];
-    // Characters leave substantial black headroom for expression symbols.
-    // Blank rows need neither horizontal filtering nor a vertical pixel loop.
-    if row.iter().all(|&v| colors[v as usize] == 0) {
-        out.fill(0);
-        return true;
-    }
     for (o, sx) in out.iter_mut().zip(xlut) {
         let x = i32::from(sx.left);
         let a = row.get(x as usize).map_or(0, |&v| colors[v as usize]);
@@ -93,37 +88,92 @@ fn sample_row(
             blend(a, b, u32::from(sx.weight))
         };
     }
-    false
 }
 
 #[cfg(test)]
 fn warp(indices: &[u8], palette: &[u16], transform: Warp, out: &mut [u16]) {
-    warp_to::<false>(indices, palette, transform, out, (W, H), (0, 0));
+    warp_to::<false>(
+        indices,
+        palette,
+        visible_bounds(indices, palette),
+        transform,
+        out,
+        (W, H),
+        (0, 0),
+    );
+}
+
+/// Convert already clipped, half-open raster ranges to inclusive pixel bounds.
+fn raster_bounds(x: Range<usize>, y: Range<usize>) -> DirtyRect {
+    if x.is_empty() || y.is_empty() {
+        return DirtyRect::EMPTY;
+    }
+    DirtyRect {
+        x0: x.start as u16,
+        y0: y.start as u16,
+        x1: (x.end - 1) as u16,
+        y1: (y.end - 1) as u16,
+    }
+}
+
+/// Bounds in the composed index image. Several palette entries can be black,
+/// and transparent or absent entries also map to black.
+fn visible_bounds(indices: &[u8], palette: &[u16]) -> DirtyRect {
+    let mut visible = [false; 256];
+    for (slot, &rgb) in visible.iter_mut().zip(palette) {
+        *slot = rgb != 0;
+    }
+    let lit = |&index: &u8| visible[index as usize];
+    let Some(first) = indices.iter().position(lit) else {
+        return DirtyRect::EMPTY;
+    };
+    let last = indices.iter().rposition(lit).unwrap();
+    let (top, bottom) = (first / W, last / W);
+    let (mut left, mut right) = (first % W, first % W + 1);
+    for row in indices[top * W..(bottom + 1) * W].chunks_exact(W) {
+        if let Some(x) = row[..left].iter().position(lit) {
+            left = x;
+        }
+        if let Some(x) = row[right..].iter().rposition(lit) {
+            right += x + 1;
+        }
+    }
+    raster_bounds(left..right, top..bottom + 1)
 }
 
 fn warp_to<const BIG_ENDIAN: bool>(
     indices: &[u8],
     palette: &[u16],
+    source: DirtyRect,
     transform: Warp,
     out: &mut [u16],
     size: (usize, usize),
     origin: (i32, i32),
-) {
-    if transform.angle_deg != 0.0 || transform.fit != 1.0 {
-        warp_rotated::<BIG_ENDIAN>(indices, palette, transform, out, size, origin);
-        return;
-    }
+) -> DirtyRect {
     let (width, height) = size;
+    if source.is_empty() {
+        out[..width * height].fill(0);
+        return DirtyRect::EMPTY;
+    }
+    if transform.angle_deg != 0.0 || transform.fit != 1.0 {
+        return warp_rotated::<BIG_ENDIAN>(indices, palette, source, transform, out, size, origin);
+    }
     let (ox, oy) = (origin.0 as usize, origin.1 as usize);
     if transform == Warp::IDENTITY {
         out[..width * height].fill(0);
-        for y in 0..H {
-            let row = &mut out[(oy + y) * width + ox..(oy + y) * width + ox + W];
-            for (o, &v) in row.iter_mut().zip(&indices[y * W..(y + 1) * W]) {
+        let x = source.x0 as usize..source.x1 as usize + 1;
+        let y = source.y0 as usize..source.y1 as usize + 1;
+        for sy in y.clone() {
+            let start = (oy + sy) * width + ox + x.start;
+            let row = &mut out[start..start + x.len()];
+            for (o, &v) in row
+                .iter_mut()
+                .zip(&indices[sy * W + x.start..sy * W + x.end])
+            {
                 *o = encode_rgb565::<BIG_ENDIAN>(palette.get(v as usize).copied().unwrap_or(0));
             }
         }
-        return;
+        return raster_bounds(ox + x.start..ox + x.end, oy + y.start..oy + y.end);
     }
 
     // Small fixed tables on the UI stack, with no per-frame heap allocation
@@ -139,27 +189,26 @@ fn warp_to<const BIG_ENDIAN: bool>(
     for (x, slot) in xlut.iter_mut().enumerate() {
         *slot = sample(ax + (x as f32 - origin.0 as f32 - transform.dx as f32 - ax) / transform.sx);
     }
-    // Outside this interval both horizontal taps are out of the source.
-    // Clear those black margins directly instead of filtering them in every
-    // source and destination row. Keep the original sample quantization.
-    let intersects_source = |sx: &Sample| i32::from(sx.left) >= -1 && i32::from(sx.left) < W as i32;
+    // Include the pixel before the visible source: its second tap can be lit.
+    let intersects_source =
+        |sx: &Sample| sx.left >= source.x0 as i16 - 1 && sx.left <= source.x1 as i16;
     let Some(x0) = xlut.iter().position(intersects_source) else {
         out[..width * height].fill(0);
-        return;
+        return DirtyRect::EMPTY;
     };
     let x1 = xlut.iter().rposition(intersects_source).unwrap() + 1;
     let xlut = &xlut[x0..x1];
     let mut row_a = [0; super::VIEW_W];
     let mut row_b = [0; super::VIEW_W];
     let (mut a, mut b) = (&mut row_a[..xlut.len()], &mut row_b[..xlut.len()]);
-    let (mut a_blank, mut b_blank) = (true, true);
     let mut previous = None;
+    let mut rows = height..0;
     for y in 0..height {
         let row = &mut out[y * width..(y + 1) * width];
         let sy =
             sample(ay - (ay - (y as f32 - origin.1 as f32 - transform.dy as f32)) / transform.sy);
         let top = i32::from(sy.left);
-        if top < -1 || top >= H as i32 {
+        if top < i32::from(source.y0) - 1 || top > i32::from(source.y1) {
             row.fill(0);
             continue;
         }
@@ -167,19 +216,16 @@ fn warp_to<const BIG_ENDIAN: bool>(
             Some(p) if p == top => {}
             Some(p) if p + 1 == top => {
                 core::mem::swap(&mut a, &mut b);
-                core::mem::swap(&mut a_blank, &mut b_blank);
-                b_blank = sample_row(indices, top + 1, &colors, xlut, b);
+                sample_row(indices, top + 1, &colors, xlut, b);
             }
             _ => {
-                a_blank = sample_row(indices, top, &colors, xlut, a);
-                b_blank = sample_row(indices, top + 1, &colors, xlut, b);
+                sample_row(indices, top, &colors, xlut, a);
+                sample_row(indices, top + 1, &colors, xlut, b);
             }
         }
         previous = Some(top);
-        if a_blank && b_blank {
-            row.fill(0);
-            continue;
-        }
+        rows.start = rows.start.min(y);
+        rows.end = y + 1;
         row[..x0].fill(0);
         row[x1..].fill(0);
         let row = &mut row[x0..x1];
@@ -192,6 +238,7 @@ fn warp_to<const BIG_ENDIAN: bool>(
             *o = encode_rgb565::<BIG_ENDIAN>((rgb | rgb >> 16) as u16);
         }
     }
+    raster_bounds(x0..x1, rows)
 }
 
 /// Inverse affine sampling. The existing row-cache path remains available for
@@ -199,11 +246,12 @@ fn warp_to<const BIG_ENDIAN: bool>(
 fn warp_rotated<const BIG_ENDIAN: bool>(
     indices: &[u8],
     palette: &[u16],
+    source: DirtyRect,
     t: Warp,
     out: &mut [u16],
     size: (usize, usize),
     origin: (i32, i32),
-) {
+) -> DirtyRect {
     let (width, height) = size;
     let mut colors = [0; 256];
     for (slot, &color) in colors.iter_mut().zip(palette) {
@@ -224,24 +272,11 @@ fn warp_rotated<const BIG_ENDIAN: bool>(
     // The source has large black margins above the ears. Keep the expanded
     // viewport from doubling affine work on those margins. Two source pixels
     // around the silhouette retain the complete bilinear filter footprint.
-    let mut occupied = [W, H, 0, 0];
-    for (y, row) in indices.chunks_exact(W).enumerate() {
-        if let Some(left) = row.iter().position(|&v| colors[v as usize] != 0) {
-            let right = row.iter().rposition(|&v| colors[v as usize] != 0).unwrap();
-            occupied[0] = occupied[0].min(left);
-            occupied[1] = occupied[1].min(y);
-            occupied[2] = occupied[2].max(right + 1);
-            occupied[3] = y + 1;
-        }
-    }
-    if occupied[2] == 0 {
-        return;
-    }
     let (l, source_top, r, b) = (
-        occupied[0] as f32 - 2.0,
-        occupied[1] as f32 - 2.0,
-        occupied[2] as f32 + 2.0,
-        occupied[3] as f32 + 2.0,
+        f32::from(source.x0) - 2.0,
+        f32::from(source.y0) - 2.0,
+        f32::from(source.x1 + 1) + 2.0,
+        f32::from(source.y1 + 1) + 2.0,
     );
     let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for (x, y) in [(l, source_top), (r, source_top), (l, b), (r, b)] {
@@ -273,42 +308,12 @@ fn warp_rotated<const BIG_ENDIAN: bool>(
             v += dv;
         }
     }
+    raster_bounds(left..right, top..bottom)
 }
 
-/// Decode `img` into a `stride`-wide index buffer at (`x0`, `y0`), clipped,
-/// skipping transparent runs.
-fn stamp(
-    buf: &mut [u8],
-    stride: usize,
-    rows: usize,
-    img: &Img,
-    skin: &Skin,
-    x0: i32,
-    y0: i32,
-    decoded: &mut Vec<u8>,
-) {
+/// Stamp a legacy image directly into its destination, skipping transparent runs.
+fn stamp_rle(buf: &mut [u8], stride: usize, rows: usize, img: &Img, skin: &Skin, x0: i32, y0: i32) {
     let rle = &skin.blob()[img.off as usize..img.off as usize + img.len as usize];
-    if skin.indexed_zlib() {
-        // Reuse one image-sized buffer. All streams and palette indices were
-        // checked at load; the package remains immutable throughout rendering.
-        decoded.resize(img.w as usize * img.h as usize, TRANSPARENT);
-        skin.decode_indexed(img, decoded);
-        for row in 0..img.h as usize {
-            let y = y0 + row as i32;
-            if y < 0 || y as usize >= rows {
-                continue;
-            }
-            let start = row * img.w as usize;
-            for x in 0..img.w as usize {
-                let px = decoded[start + x];
-                let dx = x0 + x as i32;
-                if px != TRANSPARENT && dx >= 0 && (dx as usize) < stride {
-                    buf[y as usize * stride + dx as usize] = px;
-                }
-            }
-        }
-        return;
-    }
     let w = img.w as i32;
     let mut i = 0;
     for row in 0..img.h as i32 {
@@ -331,11 +336,44 @@ fn stamp(
     }
 }
 
+fn decode_layer(img: &Img, skin: &Skin, pixels: &mut Vec<u8>) {
+    let (w, h) = (usize::from(img.w), usize::from(img.h));
+    pixels.resize(w * h, TRANSPARENT);
+    if skin.indexed_zlib() {
+        skin.decode_indexed(img, pixels);
+    } else {
+        pixels.fill(TRANSPARENT);
+        stamp_rle(pixels, w, h, img, skin, 0, 0);
+    }
+}
+
+/// Copy an unscaled patch into the composed source. Clip once for all rows.
+fn stamp_indices(buf: &mut [u8], pixels: &[u8], img: &Img, x0: i32, y0: i32, behind: bool) {
+    let xs = (-x0).clamp(0, i32::from(img.w)) as usize
+        ..(W as i32 - x0).clamp(0, i32::from(img.w)) as usize;
+    if xs.is_empty() {
+        return;
+    }
+    let x = (x0 + xs.start as i32) as usize;
+    for sy in (-y0).max(0)..(H as i32 - y0).min(i32::from(img.h)) {
+        let dst = (y0 + sy) as usize * W + x;
+        let src = sy as usize * usize::from(img.w);
+        for (pixel, &index) in buf[dst..dst + xs.len()]
+            .iter_mut()
+            .zip(&pixels[src + xs.start..src + xs.end])
+        {
+            if index != TRANSPARENT && (!behind || *pixel == TRANSPARENT) {
+                *pixel = index;
+            }
+        }
+    }
+}
+
 /// Composes scenes into RGB565 canvases.
 pub struct FoxRenderer {
     idx: Vec<u8>,
     scratch: Vec<u8>,
-    decoded: Vec<u8>,
+    visible: DirtyRect,
     signature: u64,
     skin: Option<Rc<Skin>>,
     /// Frames that reused the composed index buffer.
@@ -347,7 +385,7 @@ impl FoxRenderer {
         Self {
             idx: vec![0; PIXELS],
             scratch: Vec::new(),
-            decoded: Vec::new(),
+            visible: DirtyRect::EMPTY,
             signature: 0,
             skin: None,
             reused: 0,
@@ -376,16 +414,7 @@ impl FoxRenderer {
             // directly into the composition buffer, with no second canvas.
             scene.skin.decode_indexed(&base, &mut self.idx);
         } else {
-            stamp(
-                &mut self.idx,
-                W,
-                H,
-                &base,
-                &scene.skin,
-                0,
-                0,
-                &mut self.decoded,
-            );
+            stamp_rle(&mut self.idx, W, H, &base, &scene.skin, 0, 0);
         }
         if let Some(rig) = scene.rig {
             let dx = rig.body_dx.unsigned_abs() as usize;
@@ -427,14 +456,24 @@ impl FoxRenderer {
                 self.articulated_into_idx(hand, &scene.skin, false);
             }
         }
+        self.visible = visible_bounds(&self.idx, scene.skin.palette());
     }
 
     fn articulated_into_idx(&mut self, hand: ArticulatedLayer, skin: &Skin, behind: bool) {
         let img = hand.img;
         let (w, h) = (img.w as usize, img.h as usize);
-        self.scratch.resize(w * h, TRANSPARENT);
-        self.scratch.fill(TRANSPARENT);
-        stamp(&mut self.scratch, w, h, &img, skin, 0, 0, &mut self.decoded);
+        decode_layer(&img, skin, &mut self.scratch);
+        if hand.angle_deg == 0.0 && hand.scale_x == 1.0 && hand.scale_y == 1.0 {
+            stamp_indices(
+                &mut self.idx,
+                &self.scratch,
+                &img,
+                i32::from(img.x) + i32::from(hand.dx),
+                i32::from(img.y) + i32::from(hand.dy),
+                behind,
+            );
+            return;
+        }
         let r = hand.angle_deg * PI / 180.0;
         let (c, s) = (cos(r), sin(r));
         let (px, py) = (hand.pivot[0] as f32, hand.pivot[1] as f32);
@@ -480,23 +519,21 @@ impl FoxRenderer {
 
     fn layer_into_idx(&mut self, l: &Layer, skin: &Skin) {
         let img = &l.img;
-        if l.scale_q8 == 256 && l.fade >= 16 {
-            stamp(
-                &mut self.idx,
-                W,
-                H,
-                img,
-                skin,
-                img.x as i32 + l.dx as i32,
-                img.y as i32 + l.dy as i32,
-                &mut self.decoded,
-            );
+        let unscaled = l.scale_q8 == 256 && l.fade >= 16;
+        let (x, y) = (
+            i32::from(img.x) + i32::from(l.dx),
+            i32::from(img.y) + i32::from(l.dy),
+        );
+        if unscaled && !skin.indexed_zlib() {
+            stamp_rle(&mut self.idx, W, H, img, skin, x, y);
+            return;
+        }
+        decode_layer(img, skin, &mut self.scratch);
+        if unscaled {
+            stamp_indices(&mut self.idx, &self.scratch, img, x, y, false);
             return;
         }
         let (w, h) = (img.w as usize, img.h as usize);
-        self.scratch.clear();
-        self.scratch.resize(w * h, TRANSPARENT);
-        stamp(&mut self.scratch, w, h, img, skin, 0, 0, &mut self.decoded);
         let s = l.scale_q8.max(16) as i32;
         let nw = (w as i32 * s + 128) >> 8;
         let nh = (h as i32 * s + 128) >> 8;
@@ -530,26 +567,26 @@ impl FoxRenderer {
         self.render_target::<false>(scene, out, (W, H), (0, 0));
     }
 
-    /// Draw at the original asset size into the full panel, without fitting.
-    pub fn render_panel(&mut self, scene: &Scene, out: &mut [u16]) {
+    /// Draw at the original asset size and return bounds covering all nonblack pixels.
+    pub fn render_panel(&mut self, scene: &Scene, out: &mut [u16]) -> DirtyRect {
         self.render_target::<false>(
             scene,
             out,
             (super::VIEW_W, super::VIEW_H),
             (super::VIEW_ORIGIN.0 as i32, super::VIEW_ORIGIN.1 as i32),
-        );
+        )
     }
 
     /// Render the same colors with each storage word in big-endian byte order.
     /// The caller must publish the canvas with that encoding, never as native
-    /// LVGL pixels. Encoding is folded into the final pixel store.
-    pub fn render_panel_rgb565be(&mut self, scene: &Scene, out: &mut [u16]) {
+    /// LVGL pixels. The returned bounds also cover the overlaid effects.
+    pub fn render_panel_rgb565be(&mut self, scene: &Scene, out: &mut [u16]) -> DirtyRect {
         self.render_target::<true>(
             scene,
             out,
             (super::VIEW_W, super::VIEW_H),
             (super::VIEW_ORIGIN.0 as i32, super::VIEW_ORIGIN.1 as i32),
-        );
+        )
     }
 
     fn render_target<const BIG_ENDIAN: bool>(
@@ -558,7 +595,7 @@ impl FoxRenderer {
         out: &mut [u16],
         size: (usize, usize),
         origin: (i32, i32),
-    ) {
+    ) -> DirtyRect {
         let (width, height) = size;
         assert!(out.len() >= width * height, "fox canvas too short");
         self.compose(scene);
@@ -572,25 +609,17 @@ impl FoxRenderer {
         };
 
         let warp = scene.warp;
-        warp_to::<BIG_ENDIAN>(&self.idx, pal, warp, out, size, origin);
+        let mut bounds =
+            warp_to::<BIG_ENDIAN>(&self.idx, pal, self.visible, warp, out, size, origin);
 
         for l in scene.over.iter() {
             let img = &l.img;
             let (fx, fy) = warp.forward(img.x as f32 + l.dx as f32, img.y as f32 + l.dy as f32);
             let (x0, y0) = (round(fx) + origin.0, round(fy) + origin.1);
-            self.scratch.clear();
-            self.scratch
-                .resize(img.w as usize * img.h as usize, TRANSPARENT);
-            stamp(
-                &mut self.scratch,
-                img.w as usize,
-                img.h as usize,
-                img,
-                &scene.skin,
-                0,
-                0,
-                &mut self.decoded,
-            );
+            let x = x0.max(0) as usize..(x0 + i32::from(img.w)).clamp(0, width as i32) as usize;
+            let y = y0.max(0) as usize..(y0 + i32::from(img.h)).clamp(0, height as i32) as usize;
+            bounds = bounds.union(raster_bounds(x, y));
+            decode_layer(img, &scene.skin, &mut self.scratch);
             for sy in 0..img.h as i32 {
                 let y = y0 + sy;
                 if y < 0 || y >= height as i32 {
@@ -612,6 +641,7 @@ impl FoxRenderer {
                 }
             }
         }
+        bounds
     }
 }
 
@@ -624,6 +654,65 @@ impl Default for FoxRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_bounds_follow_palette_colors_and_include_both_bilinear_taps() {
+        let palette = [0xffff, 0, 0];
+        let mut indices = vec![2; PIXELS];
+        indices[W] = TRANSPARENT;
+        indices[2 * W] = 1;
+        assert_eq!(visible_bounds(&indices, &palette), DirtyRect::EMPTY);
+        for (x, y) in [(30, 40), (9, 45), (36, 45), (20, 60)] {
+            indices[y * W + x] = 0;
+        }
+        let visible = visible_bounds(&indices, &palette);
+        assert_eq!(visible, raster_bounds(9..37, 40..61));
+        // Filtering the same pixels over the entire source is an independent
+        // check of the margins, including mirrored and partially clipped poses.
+        for (sx, sy, dx, dy) in [
+            (1.13, 0.97, 0, 0),
+            (-0.89, -0.65, 28, -420),
+            (0.91, 1.1, -20, 2),
+        ] {
+            let transform = Warp {
+                sx,
+                sy,
+                dx,
+                dy,
+                ..Warp::IDENTITY
+            };
+            let mut clipped = vec![0xabcd; PIXELS + 4];
+            let mut full = vec![0; PIXELS];
+            let bounds = warp_to::<true>(
+                &indices,
+                &palette,
+                visible,
+                transform,
+                &mut clipped,
+                (W, H),
+                (0, 0),
+            );
+            warp_to::<true>(
+                &indices,
+                &palette,
+                raster_bounds(0..W, 0..H),
+                transform,
+                &mut full,
+                (W, H),
+                (0, 0),
+            );
+            assert_eq!(&clipped[..PIXELS], full.as_slice());
+            assert_eq!(&clipped[PIXELS..], &[0xabcd; 4]);
+            assert!(full
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| **v != 0)
+                .all(|(i, _)| {
+                    (bounds.x0..=bounds.x1).contains(&((i % W) as u16))
+                        && (bounds.y0..=bounds.y1).contains(&((i / W) as u16))
+                }));
+        }
+    }
 
     #[test]
     fn clipped_breathing_filter_matches_full_width_bilinear_pixels_and_preserves_the_tail() {
@@ -661,6 +750,7 @@ mod tests {
                         warp_to::<BIG_ENDIAN>(
                             &indices,
                             &palette,
+                            visible_bounds(&indices, &palette),
                             transform,
                             &mut actual,
                             size,
@@ -769,6 +859,7 @@ mod tests {
             warp_to::<false>(
                 &renderer.idx,
                 palette,
+                renderer.visible,
                 t,
                 &mut panel,
                 (VIEW_W, VIEW_H),
@@ -777,6 +868,7 @@ mod tests {
             warp_to::<false>(
                 &renderer.idx,
                 palette,
+                renderer.visible,
                 t,
                 &mut reference,
                 (720, 720),

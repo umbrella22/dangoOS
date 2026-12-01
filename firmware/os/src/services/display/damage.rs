@@ -3,12 +3,6 @@ use super::geometry::{DirtyRect, HEIGHT, WIDTH};
 
 // Bound metadata and IRQ stack usage. Overflow coalesces to a covering rectangle.
 const CAPACITY: usize = 16;
-const EMPTY: DirtyRect = DirtyRect {
-    x0: 1,
-    y0: 1,
-    x1: 0,
-    y1: 0,
-};
 pub const FULL: DirtyRect = DirtyRect {
     x0: 0,
     y0: 0,
@@ -31,7 +25,7 @@ impl Default for Damage {
 impl Damage {
     pub const fn new() -> Self {
         Self {
-            regions: [EMPTY; CAPACITY],
+            regions: [DirtyRect::EMPTY; CAPACITY],
             len: 0,
         }
     }
@@ -61,7 +55,7 @@ impl Damage {
         let mut i = 0;
         while i < self.len {
             let previous = self.regions[i];
-            let joined = union(previous, rect);
+            let joined = previous.union(rect);
             // Merge when this sends no more pixels than separate windows.
             if joined.width() * joined.height()
                 <= previous.width() * previous.height() + rect.width() * rect.height()
@@ -76,7 +70,7 @@ impl Damage {
         }
         if self.len == CAPACITY {
             for old in self.regions() {
-                rect = union(*old, rect)
+                rect = rect.union(*old)
             }
             self.len = 0;
         }
@@ -97,15 +91,6 @@ impl From<DirtyRect> for Damage {
         let mut damage = Self::new();
         damage.add(rect);
         damage
-    }
-}
-
-fn union(a: DirtyRect, b: DirtyRect) -> DirtyRect {
-    DirtyRect {
-        x0: a.x0.min(b.x0),
-        y0: a.y0.min(b.y0),
-        x1: a.x1.max(b.x1),
-        y1: a.y1.max(b.y1),
     }
 }
 

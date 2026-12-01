@@ -149,11 +149,13 @@ impl Skin {
     }
     pub(crate) fn decode_indexed(&self, img: &Img, pixels: &mut [u8]) {
         let source = &self.blob()[img.off as usize..img.off as usize + img.len as usize];
+        // validate_img checked the zlib checksum before publishing this immutable
+        // package. Rendering only needs the decoded bytes and their exact length.
         let written = miniz_oxide::inflate::decompress_slice_iter_to_slice(
             pixels,
             core::iter::once(source),
             true,
-            false,
+            true,
         );
         // Both stream and output dimensions were validated before this
         // immutable resource was published. A render cannot change either.

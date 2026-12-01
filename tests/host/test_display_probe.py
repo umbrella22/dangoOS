@@ -30,6 +30,29 @@ class DisplayProbeTests(unittest.TestCase):
         slide = result["scenarios"]["slide"]
         self.assertEqual(slide["total_us"]["n"],2)
         self.assertEqual(slide["completion_interval_us"]["p50"],350000)
+        self.assertIsNone(slide["fifo_errors"])
+
+    def test_failed_frames_extend_the_success_interval_and_recovered_fifo_errors_count(self):
+        text = "\n".join(
+            line
+            for ident, kind, ok, retries, fifo in [
+                (1, "home", "true", 0, 0), (2, "home", "false", 1, 2),
+                (3, "home", "true", 1, 1), (4, "screen", "true", 0, 0),
+                (5, "home", "true", 0, 0), (7, "home", "true", 0, 0),
+            ]
+            for line in (
+                f"display.frame id={ident} kind={kind} start={100*ident} end={100*ident+50} te=0 ok={ok} retries={retries} fifo={fifo}",
+                f"display.cost id={ident} bytes=8 windows=1 pack=1 transfer=1 pixel={100*ident+20} offset=0",
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            log, output = Path(directory)/"run.log", Path(directory)/"run.json"
+            log.write_text(text)
+            probe.analyze(log, output)
+            home = json.loads(output.read_text())["scenarios"]["home"]
+        self.assertEqual(home["completion_interval_us"], {"n":1, "min":200, "p50":200, "p95":200, "max":200})
+        self.assertEqual((home["successful_frames"], home["failed_frames"]), (4, 1))
+        self.assertEqual((home["retries"], home["fifo_errors"]), (2, 3))
 
     def test_busy_share_excludes_current_upload_and_reports_missing_records(self):
         text = "\n".join([

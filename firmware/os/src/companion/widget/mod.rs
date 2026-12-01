@@ -127,7 +127,7 @@ pub struct FoxControl {
     expression: Cell<Expression>,
     skin: core::cell::RefCell<Rc<fox::skin::Skin>>,
     loading: Cell<bool>,
-    radio_status: Cell<Option<crate::services::radio::Snapshot>>,
+    radio_status: Cell<Option<status::Icons>>,
     visual: Cell<FoxVisual>,
     balance: Cell<BalanceVisual>,
     /// Render on the next tick instead of waiting for the normal cadence.
@@ -191,9 +191,10 @@ impl FoxControl {
     }
 
     /// Update the status band sent with the character to LVGL or the plane.
-    /// A changed measurement renders on the next UI tick.
+    /// A visible icon change renders on the next UI tick.
     pub fn set_radio_status(&self, status: crate::services::radio::Snapshot) {
-        if self.radio_status.replace(Some(status)) != Some(status) {
+        let icons = Some(status.into());
+        if self.radio_status.replace(icons) != icons {
             self.mark_urgent();
         }
     }

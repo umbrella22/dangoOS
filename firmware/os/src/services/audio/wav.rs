@@ -1,5 +1,35 @@
 //! RIFF/WAVE PCM boundaries. Unknown chunks retain their RIFF padding semantics.
 use crate::services::audio::Format;
+#[cfg(any(test, target_os = "none"))]
+use alloc::vec::Vec;
+
+const HEADER_BYTES: usize = 44;
+
+#[cfg(any(test, target_os = "none"))]
+pub(crate) fn recording_buffer(pcm_bytes: usize) -> Result<Vec<u8>, &'static str> {
+    let mut data = Vec::new();
+    let capacity = HEADER_BYTES
+        .checked_add(pcm_bytes)
+        .ok_or("WAVE length overflow")?;
+    data.try_reserve_exact(capacity)
+        .map_err(|_| "recording buffer allocation failed")?;
+    data.resize(HEADER_BYTES, 0);
+    Ok(data)
+}
+
+#[cfg(any(test, target_os = "none"))]
+pub(crate) fn finish_recording(format: Format, mut data: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    let bytes = data
+        .len()
+        .checked_sub(HEADER_BYTES)
+        .ok_or("missing recording header")?;
+    let header = header(
+        format,
+        u32::try_from(bytes).map_err(|_| "WAVE length overflow")?,
+    )?;
+    data[..HEADER_BYTES].copy_from_slice(&header);
+    Ok(data)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wave {
@@ -81,13 +111,13 @@ pub fn parse(data: &[u8]) -> Result<Wave, &'static str> {
         bytes,
     })
 }
-pub fn header(format: Format, bytes: u32) -> Result<[u8; 44], &'static str> {
+pub fn header(format: Format, bytes: u32) -> Result<[u8; HEADER_BYTES], &'static str> {
     Format::new(format.rate, format.channels)?;
     if bytes % format.frame_bytes() as u32 != 0 {
         return Err("incomplete WAVE frame");
     }
     let riff = bytes.checked_add(36).ok_or("WAVE length overflow")?;
-    let mut h = [0; 44];
+    let mut h = [0; HEADER_BYTES];
     h[..4].copy_from_slice(b"RIFF");
     h[4..8].copy_from_slice(&riff.to_le_bytes());
     h[8..16].copy_from_slice(b"WAVEfmt ");
@@ -105,6 +135,23 @@ pub fn header(format: Format, bytes: u32) -> Result<[u8; 44], &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_keeps_its_allocation_and_encodes_only_captured_pcm() {
+        let limit = 30 * 16_000 * 2;
+        for size in [0, 3200, limit] {
+            let mut data = recording_buffer(limit).unwrap();
+            let original = data.as_ptr();
+            let pcm: Vec<u8> = (0..size).map(|i| i as u8).collect();
+            data.extend_from_slice(&pcm);
+            let wave = finish_recording(Format::SPEECH, data).unwrap();
+            assert_eq!(wave.as_ptr(), original);
+            let mut expected = header(Format::SPEECH, size as u32).unwrap().to_vec();
+            expected.extend_from_slice(&pcm);
+            assert_eq!(wave, expected);
+            assert_eq!(parse(&wave).unwrap().bytes, size);
+        }
+    }
     #[test]
     fn capture_header_roundtrips_and_truncation_fails() {
         let mut data = header(Format::SPEECH, 4).unwrap().to_vec();

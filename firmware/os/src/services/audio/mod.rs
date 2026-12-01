@@ -157,18 +157,77 @@ pub const fn bluetooth_prefill_frames(format: Format) -> usize {
     format.rate as usize * 400 / 1000
 }
 
-/// Stereo frames, bounded independently of callback burst size. No partial frame
-/// can enter the queue; a rejected packet never changes the previous contents.
+#[cfg(any(target_os = "none", test))]
+struct Bluetooth {
+    epoch: u32,
+    format: Option<Format>,
+    active: bool,
+    queue: Option<PcmQueue>,
+    drops: u32,
+}
+
+#[cfg(any(target_os = "none", test))]
+impl Bluetooth {
+    const fn new() -> Self {
+        Self {
+            epoch: 0,
+            format: None,
+            active: false,
+            queue: None,
+            drops: 0,
+        }
+    }
+
+    fn clear_samples(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if let Some(queue) = &mut self.queue {
+            queue.clear();
+        }
+    }
+
+    fn set_format(&mut self, rate: u32, channels: u8) {
+        self.clear_samples();
+        self.format = Format::new(rate, channels).ok();
+    }
+
+    fn set_active(&mut self, active: bool) {
+        self.clear_samples();
+        self.active = active;
+    }
+
+    fn push(&mut self, pcm: &[u8]) {
+        if self.active {
+            if let (Some(format), Some(queue)) = (self.format, &mut self.queue) {
+                if queue.push(pcm, format.channels).is_err() {
+                    self.drops = self.drops.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// Called once native callbacks have stopped. Drop the allocation outside the mutex.
+    fn release_queue(&mut self) -> Option<PcmQueue> {
+        let queue = self.queue.take();
+        self.set_active(false);
+        self.format = None;
+        queue
+    }
+}
+
+/// Mono samples for the ES8311's single DAC, duplicated to stereo at output.
+/// A rejected packet never changes the queue.
 pub struct PcmQueue {
-    frames: VecDeque<[i16; 2]>,
+    frames: VecDeque<i16>,
     capacity: usize,
 }
 impl PcmQueue {
     pub fn new(capacity: usize) -> Self {
-        Self {
-            frames: VecDeque::with_capacity(capacity),
-            capacity,
-        }
+        Self::try_new(capacity).expect("PCM queue allocation")
+    }
+    fn try_new(capacity: usize) -> Result<Self, alloc::collections::TryReserveError> {
+        let mut frames = VecDeque::new();
+        frames.try_reserve_exact(capacity)?;
+        Ok(Self { frames, capacity })
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -197,7 +256,7 @@ impl PcmQueue {
             // ES8311 has one DAC. Downmix before duplicating so right-only
             // material remains audible and summation cannot overflow.
             let mono = ((i32::from(left) + i32::from(right)) / 2) as i16;
-            self.frames.push_back([mono, mono]);
+            self.frames.push_back(mono);
         }
         Ok(count)
     }
@@ -207,8 +266,9 @@ impl PcmQueue {
             let Some(frame) = self.frames.pop_front() else {
                 break;
             };
-            slot[..2].copy_from_slice(&frame[0].to_le_bytes());
-            slot[2..].copy_from_slice(&frame[1].to_le_bytes());
+            let bytes = frame.to_le_bytes();
+            slot[..2].copy_from_slice(&bytes);
+            slot[2..].copy_from_slice(&bytes);
             count += 4;
         }
         count
@@ -218,6 +278,28 @@ impl PcmQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bluetooth_queue_lives_for_one_native_session() {
+        let mut bt = Bluetooth::new();
+        assert!(bt.queue.is_none());
+        for _ in 0..2 {
+            bt.queue = Some(PcmQueue::try_new(BLUETOOTH_QUEUE_FRAMES).unwrap());
+            bt.set_format(48_000, 2);
+            bt.set_active(true);
+            bt.push(&[1, 0, 3, 0]);
+            assert_eq!(bt.queue.as_ref().unwrap().len(), 1);
+            bt.set_active(false);
+            assert!(bt.queue.as_ref().unwrap().is_empty());
+            bt.set_active(true);
+            bt.push(&[2, 0, 4, 0]);
+            let epoch = bt.epoch;
+            let queue = bt.release_queue().unwrap();
+            assert_eq!(queue.len(), 1);
+            assert_ne!(bt.epoch, epoch);
+            assert!(!bt.active);
+            assert!(bt.format.is_none() && bt.queue.is_none());
+        }
+    }
     #[test]
     fn bluetooth_buffer_survives_300ms_delivery_gaps_and_bursts() {
         fn enqueue(q: &mut PcmQueue, mut frames: usize) {

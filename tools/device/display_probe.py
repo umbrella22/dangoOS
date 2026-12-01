@@ -122,20 +122,29 @@ def analyze(path, output):
         else: {"frame":frames,"cost":costs,"input":inputs}[kind][fields["id"]] = fields
     result = {"log":str(path), "pixel_timestamp":"software DMA submission proxy", "incomplete_lines":incomplete, "unpaired_frames":sorted(set(frames)^set(costs)), "scenarios":{}}
     for kind in ("home","screen","slide"):
-        data = [(frame,costs[ident]) for ident,frame in frames.items() if frame["kind"]==kind and ident in costs]
+        data = [frame for frame in frames.values() if frame["kind"] == kind]
         if not data: continue
         series = {key:[] for key in ("total_us","te_us","pack_us","transfer_us","bytes","direct_bytes","windows","pack_transfer_ratio","completion_interval_us","input_oldest_us","input_latest_us","input_to_read_us","busy_wait_us","busy_latency_share","render_us")}
-        previous = None
-        for frame,cost in data:
+        previous_id, last_success = None, None
+        successes = 0
+        for frame in data:
+            if previous_id is not None and frame["id"] != (previous_id + 1) % (1 << 32):
+                last_success = None
+            previous_id = frame["id"]
+            # Logs predating the ok field reported completions as successes.
+            ok = frame.get("ok", "true") in ("true", 1)
+            if ok:
+                successes += 1
+                if last_success is not None:
+                    series["completion_interval_us"].append(frame["end"] - last_success)
+                last_success = frame["end"]
+            cost = costs.get(frame["id"])
+            if cost is None:
+                continue
             for key,value in (("total_us",frame["end"]-frame["start"]),("te_us",frame["te"]),("pack_us",cost["pack"]),("transfer_us",cost["transfer"]),("bytes",cost["bytes"]),("direct_bytes",cost.get("direct",0)),("windows",cost.get("windows",0))): series[key].append(value)
             if cost["transfer"]: series["pack_transfer_ratio"].append(cost["pack"]/cost["transfer"])
-            # Consecutive frame IDs exclude idle/navigation gaps without cutting
-            # off slow frames at an arbitrary duration (which would bias p95).
-            if previous is not None and frame["id"] == previous["id"]+1:
-                series["completion_interval_us"].append(frame["end"]-previous["end"])
-            previous = frame
             trace = inputs.get(frame["id"])
-            if trace and trace["first"] <= trace["read"] <= cost["pixel"]:
+            if ok and trace and trace["first"] <= trace["read"] <= cost["pixel"]:
                 oldest,latest = cost["pixel"]-trace["first"],cost["pixel"]-trace["last"]
                 overlap = sum(max(0,min(interval["end"],trace["read"])-max(interval["begin"],trace["first"])) for interval in busy)
                 series["input_oldest_us"].append(oldest)
@@ -144,7 +153,12 @@ def analyze(path, output):
                 series["busy_wait_us"].append(overlap)
                 if oldest: series["busy_latency_share"].append(overlap/oldest)
         series["render_us"] = [r["us"] for r in renders if r["kind"]==kind]
-        result["scenarios"][kind] = {key:distribution(values) for key,values in series.items()}
+        report = {key:distribution(values) for key,values in series.items()}
+        report.update(successful_frames=successes, failed_frames=len(data)-successes)
+        for field, key in (("retries", "retries"), ("fifo", "fifo_errors")):
+            # Older firmware did not report recovered failures.
+            report[key] = sum(frame[field] for frame in data) if all(field in f for f in data) else None
+        result["scenarios"][kind] = report
     output.write_text(json.dumps(result,indent=2)+"\n")
     print(json.dumps({"output":str(output),"frames":len(frames),"unpaired":len(result["unpaired_frames"]),"incomplete":len(incomplete)},indent=2))
 

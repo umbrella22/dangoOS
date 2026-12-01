@@ -9,6 +9,13 @@ pub const HEIGHT: usize = 34;
 pub const PIXELS: usize = WIDTH * HEIGHT;
 /// Fixed panel position, independent of the character's motion.
 pub const OFFSET: (i32, i32) = (((super::render::VIEW_W - WIDTH) / 2) as i32, 40);
+#[cfg(any(target_os = "none", test))]
+pub(crate) const BOUNDS: board_s31::geometry::DirtyRect = board_s31::geometry::DirtyRect {
+    x0: OFFSET.0 as u16,
+    y0: OFFSET.1 as u16,
+    x1: OFFSET.0 as u16 + WIDTH as u16 - 1,
+    y1: OFFSET.1 as u16 + HEIGHT as u16 - 1,
+};
 const MUTED: u16 = 0x7bef;
 const DIM: u16 = 0x2945;
 const CONNECTED: u16 = 0x8f16;
@@ -53,59 +60,74 @@ fn draw<const BIG_ENDIAN: bool>(
 /// Draw a compact band for previews and tooling, without allocating.
 pub fn render(out: &mut [u16], status: Snapshot) {
     assert_eq!(out.len(), PIXELS);
-    render_with_stride::<false>(out, WIDTH, status);
+    render_with_stride::<false>(out, WIDTH, status.into());
 }
 
 /// Compose the icons before publishing or uploading the full-panel frame.
 /// Only the fixed status rectangle is cleared; no extra band buffer is needed.
 pub fn render_panel(out: &mut [u16], status: Snapshot) {
-    render_panel_encoded::<false>(out, status);
+    render_panel_encoded::<false>(out, status.into());
 }
 
 /// Compose into a frame whose storage words contain big-endian RGB565 bytes.
 pub fn render_panel_rgb565be(out: &mut [u16], status: Snapshot) {
-    render_panel_encoded::<true>(out, status);
+    render_panel_encoded::<true>(out, status.into());
 }
 
-fn render_panel_encoded<const BIG_ENDIAN: bool>(out: &mut [u16], status: Snapshot) {
+pub(crate) fn render_panel_encoded<const BIG_ENDIAN: bool>(out: &mut [u16], icons: Icons) {
     use super::render::{VIEW_PIXELS, VIEW_W};
     assert_eq!(out.len(), VIEW_PIXELS);
     let offset = OFFSET.1 as usize * VIEW_W + OFFSET.0 as usize;
-    render_with_stride::<BIG_ENDIAN>(&mut out[offset..], VIEW_W, status);
+    render_with_stride::<BIG_ENDIAN>(&mut out[offset..], VIEW_W, icons);
 }
 
-fn render_with_stride<const BIG_ENDIAN: bool>(out: &mut [u16], stride: usize, status: Snapshot) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Icons {
+    wifi: u16,
+    arcs: u8,
+    bluetooth: u16,
+}
+
+impl From<Snapshot> for Icons {
+    fn from(status: Snapshot) -> Self {
+        let wifi_color = match status.wifi_link {
+            WifiLink::Connected { .. } => CONNECTED,
+            WifiLink::Disconnected => match status.wifi {
+                WifiState::Off => DIM,
+                WifiState::Idle => MUTED,
+                WifiState::Fault => FAULT,
+                _ => PENDING,
+            },
+        };
+        let arcs = match status.wifi_link {
+            WifiLink::Connected { rssi_dbm } => signal_arcs(rssi_dbm),
+            WifiLink::Disconnected => 0,
+        };
+        let bluetooth_color = match status.bluetooth {
+            BluetoothState::Off => DIM,
+            BluetoothState::Starting => PENDING,
+            BluetoothState::Discoverable => MUTED,
+            BluetoothState::Connected | BluetoothState::Streaming => BLUETOOTH,
+            BluetoothState::Fault => FAULT,
+        };
+        Self {
+            wifi: wifi_color,
+            arcs,
+            bluetooth: bluetooth_color,
+        }
+    }
+}
+
+fn render_with_stride<const BIG_ENDIAN: bool>(out: &mut [u16], stride: usize, icons: Icons) {
     for y in 0..HEIGHT {
         out[y * stride..y * stride + WIDTH].fill(0);
     }
-
-    let wifi_color = match status.wifi_link {
-        WifiLink::Connected { .. } => CONNECTED,
-        WifiLink::Disconnected => match status.wifi {
-            WifiState::Off => DIM,
-            WifiState::Idle => MUTED,
-            WifiState::Fault => FAULT,
-            _ => PENDING,
-        },
-    };
-    let arcs = match status.wifi_link {
-        WifiLink::Connected { rssi_dbm } => signal_arcs(rssi_dbm),
-        WifiLink::Disconnected => 0,
-    };
     let mut wifi = [DIM; 5];
-    wifi[1] = wifi_color;
-    for arc in 0..usize::from(arcs) {
+    wifi[1] = icons.wifi;
+    for arc in 0..usize::from(icons.arcs) {
         wifi[arc + 2] = CONNECTED;
     }
     draw::<BIG_ENDIAN>(out, stride, &icons::WIFI, icons::WIFI_WIDTH, 9, 4, &wifi);
-
-    let bluetooth_color = match status.bluetooth {
-        BluetoothState::Off => DIM,
-        BluetoothState::Starting => PENDING,
-        BluetoothState::Discoverable => MUTED,
-        BluetoothState::Connected | BluetoothState::Streaming => BLUETOOTH,
-        BluetoothState::Fault => FAULT,
-    };
     draw::<BIG_ENDIAN>(
         out,
         stride,
@@ -113,7 +135,7 @@ fn render_with_stride<const BIG_ENDIAN: bool>(out: &mut [u16], stride: usize, st
         icons::BLUETOOTH_WIDTH,
         52,
         4,
-        &[0, bluetooth_color],
+        &[0, icons.bluetooth],
     );
 }
 

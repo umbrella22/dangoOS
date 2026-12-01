@@ -222,9 +222,10 @@ fn link_status_reaches_plane_frames_without_waiting_for_animation_cadence() {
 
 #[test]
 fn animation_uploads_never_erase_connected_link_icons_between_panel_bursts() {
+    use crate::companion::HomePanel;
     use crate::services::display::{damage::FULL, simulator::MemoryPanel};
     use crate::services::radio::{BluetoothState, Snapshot, WifiLink, WifiState};
-    use board_s31::pixels::{PixelFormat, PixelSource, RowChunks, MAX_DMA_BYTES};
+    use board_s31::pixels::{PixelFormat, PixelSource, RowChunks, STAGING_BYTES};
     let _guard = test_support::lock();
     unsafe { rs_lvgl::deinit() };
     rs_lvgl::init();
@@ -240,6 +241,7 @@ fn animation_uploads_never_erase_connected_link_icons_between_panel_bursts() {
         ip: None,
     };
     control.set_radio_status(connected);
+    control.set_loading(true);
     let mut ui = mount(&control, &display);
     let mut icons = alloc::vec![0; status::PIXELS];
     status::render(&mut icons, connected);
@@ -264,9 +266,38 @@ fn animation_uploads_never_erase_connected_link_icons_between_panel_bursts() {
         .collect();
     let mut first_frame = None;
     let mut animated = false;
+    let mut history = HomePanel::default();
     for frame_number in 0..32 {
+        match frame_number {
+            2 => {
+                control.set_skin(fox::skin::reference());
+                control.start_entrance();
+            }
+            7 => control.set_expression(Expression::Sleep),
+            17 => control.set_expression(Expression::Panic),
+            20 | 23 => {
+                for (_, panel) in &mut panels {
+                    panel.upload(FULL, FULL, PixelSource::rgb565(&old_page, size));
+                }
+                if frame_number == 20 {
+                    history.finished(None, true); // another page reached the panel
+                } else {
+                    history = HomePanel::default(); // lost panel contents during standby
+                }
+            }
+            _ => {}
+        }
         ui.tick(FRAME_INTERVAL_MS).unwrap();
         let frame = control.take_frame().expect("animation publishes a frame");
+        if frame_number == 8 {
+            continue; // replaced before the plane picked it up
+        }
+        let home = frame.home_frame();
+        let damage = history.damage(home, frame_number == 26);
+        assert_eq!(
+            damage.is_full(),
+            matches!(frame_number, 0 | 13 | 20 | 23 | 26)
+        );
         let pixels = frame.pixels();
         assert_eq!(pixels.len(), fox::VIEW_PIXELS);
         if let Some(first) = &first_frame {
@@ -274,13 +305,20 @@ fn animation_uploads_never_erase_connected_link_icons_between_panel_bursts() {
         } else {
             first_frame = Some(pixels.to_vec());
         }
-        let source = PixelSource::rgb565(pixels, size);
+        let source = frame.source(size);
         for (format, panel) in &mut panels {
             // Use the production encoders and even-row chunk plan in each
             // panel format, checking icons after every addressed window.
             let mut uploaded = 0;
-            for area in RowChunks::new(FULL, *format, MAX_DMA_BYTES) {
+            let chunks = damage
+                .regions()
+                .iter()
+                .flat_map(|r| RowChunks::new(*r, *format, STAGING_BYTES));
+            for area in chunks {
                 uploaded += panel.upload(area, area, source).bytes;
+                if frame_number == 12 {
+                    break; // transfer failed after one addressed window
+                }
                 let visible = panel.pixels();
                 for y in 0..status::HEIGHT {
                     for x in 0..status::WIDTH {
@@ -292,9 +330,12 @@ fn animation_uploads_never_erase_connected_link_icons_between_panel_bursts() {
                     }
                 }
             }
-            assert_eq!(uploaded, fox::VIEW_PIXELS * format.bytes_per_pixel());
-            assert!(panel.matches(source), "complete Home replaces the old page");
+            if frame_number != 12 {
+                assert_eq!(uploaded, damage.pixels() * format.bytes_per_pixel());
+                assert!(panel.matches(source), "{format:?}, frame {frame_number}");
+            }
         }
+        history.finished(home, frame_number != 12);
     }
     assert!(
         animated,

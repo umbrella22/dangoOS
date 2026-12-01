@@ -17,6 +17,28 @@ pub struct DirtyRect {
 }
 
 impl DirtyRect {
+    pub const EMPTY: Self = Self {
+        x0: 1,
+        y0: 1,
+        x1: 0,
+        y1: 0,
+    };
+
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
     /// True when the rectangle covers no pixel.
     pub const fn is_empty(self) -> bool {
         self.x0 > self.x1 || self.y0 > self.y1

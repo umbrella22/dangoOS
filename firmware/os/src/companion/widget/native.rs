@@ -147,44 +147,41 @@ impl CustomWidget for FoxWidget {
             && self.control.plane_mode();
         let mut raster = || {
             let pixels = lease.pixels_mut();
-            let pose = if self.control.loading() {
+            let (pose, character) = if self.control.loading() {
                 if wire_rgb565 {
                     fox::loading::render_panel_rgb565be(pixels);
                 } else {
                     fox::loading::render_panel(pixels);
                 }
-                None
+                (None, fox::loading::BOUNDS)
             } else {
                 let scene = self.animator.scene(input);
-                if wire_rgb565 {
-                    self.renderer.render_panel_rgb565be(&scene, pixels);
+                let bounds = if wire_rgb565 {
+                    self.renderer.render_panel_rgb565be(&scene, pixels)
                 } else {
-                    self.renderer.render_panel(&scene, pixels);
-                }
-                Some(scene.pose)
+                    self.renderer.render_panel(&scene, pixels)
+                };
+                (Some(scene.pose), bounds)
             };
-            if let Some(status) = self.control.radio_status.get() {
+            let icons = self.control.radio_status.get();
+            if let Some(icons) = icons {
                 if wire_rgb565 {
-                    status::render_panel_rgb565be(pixels, status);
+                    status::render_panel_encoded::<true>(pixels, icons);
                 } else {
-                    status::render_panel(pixels, status);
+                    status::render_panel_encoded::<false>(pixels, icons);
                 }
             }
-            pose
+            (pose, crate::companion::HomeFrame { character, icons })
         };
         #[cfg(target_os = "none")]
-        let pose = self.render_budget.run(true, &mut raster);
+        let (pose, frame) = self.render_budget.run(true, &mut raster);
         #[cfg(target_os = "none")]
         self.render_budget.finish();
         #[cfg(not(target_os = "none"))]
-        let pose = raster();
+        let (pose, frame) = raster();
 
         FoxControl::bump(&self.control.rendered);
-        if wire_rgb565 {
-            lease.publish_rgb565be();
-        } else {
-            lease.publish();
-        }
+        lease.publish_encoded(wire_rgb565, Some(frame));
         self.control.rendered_pose.set(pose);
 
         if !self.control.plane_mode() {

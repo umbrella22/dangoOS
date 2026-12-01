@@ -3,7 +3,7 @@
 use alloc::{vec, vec::Vec};
 use board_s31::{
     geometry::DirtyRect,
-    pixels::{PixelFormat, PixelRows, PixelSource, RowChunks, MAX_DMA_BYTES},
+    pixels::{PixelFormat, PixelRows, PixelSource, RowChunks, STAGING_BYTES},
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -58,17 +58,11 @@ impl MemoryPanel {
         assert!(dst.x1 < self.size.0 && dst.y1 < self.size.1);
         assert!(dst.is_panel_window());
         assert_eq!((dst.width(), dst.height()), (src.width(), src.height()));
-        let mut staging = vec![0; MAX_DMA_BYTES];
+        let mut staging = vec![0; STAGING_BYTES];
         let mut stats = Upload::default();
-        for part in RowChunks::new(src, self.format, MAX_DMA_BYTES) {
-            let direct = source.contiguous(part, self.format);
-            let bytes = if let Some(bytes) = direct {
-                stats.direct_bytes += bytes.len();
-                bytes
-            } else {
-                let length = source.pack(part, self.format, &mut staging);
-                &staging[..length]
-            };
+        for part in RowChunks::new(src, self.format, STAGING_BYTES) {
+            let length = source.pack(part, self.format, &mut staging);
+            let bytes = &staging[..length];
             let row_bytes = part.width() * self.format.bytes_per_pixel();
             for row in 0..part.height() {
                 let y = dst.y0 as usize + part.y0 as usize - src.y0 as usize + row;
@@ -88,9 +82,9 @@ impl MemoryPanel {
         let area = rows.area();
         assert!(area.x1 < self.size.0 && area.y1 < self.size.1);
         assert!(area.is_panel_window());
-        let mut staging = vec![0; MAX_DMA_BYTES];
+        let mut staging = vec![0; STAGING_BYTES];
         let mut stats = Upload::default();
-        for part in RowChunks::new(area, self.format, MAX_DMA_BYTES) {
+        for part in RowChunks::new(area, self.format, STAGING_BYTES) {
             let length = rows.pack(part.y0, part.y1, self.format, &mut staging);
             let row_bytes = part.width() * self.format.bytes_per_pixel();
             for row in 0..part.height() {
@@ -149,7 +143,11 @@ mod tests {
             assert_eq!(stats.bytes, 352 * 336 * format.bytes_per_pixel());
             assert_eq!(
                 stats.windows,
-                if format == PixelFormat::Bgr888 { 12 } else { 8 }
+                if format == PixelFormat::Bgr888 {
+                    24
+                } else {
+                    16
+                }
             );
             for y in 0..480 {
                 for x in 0..480 {
@@ -219,7 +217,7 @@ mod tests {
                 let stats = panel.upload_rows(transition::rows(new, old, direction, offset));
                 assert_eq!(stats.bytes, 480 * 480 * 3);
                 // Whole-width chunks only: no per-band windows.
-                assert_eq!(stats.windows, 22);
+                assert_eq!(stats.windows, 48);
                 let (bands, count) = transition::bands(direction, offset, 480);
                 for band in bands.iter().take(count).flatten() {
                     let (source, tag) = match band.source {

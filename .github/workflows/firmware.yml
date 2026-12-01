@@ -60,7 +60,7 @@ jobs:
           git -C "$idf_root" checkout --detach FETCH_HEAD
           git -C "$idf_root" submodule update --init --recursive --depth 1
           IDF_TOOLS_PATH="$idf_tools" "$idf_root/install.sh" esp32s31
-          python3 tools/release/build_bootloader.py --idf "$idf_root" --tools "$idf_tools" --build target/bootloader
+          python3 tools/release/build_bootloader.py --idf "$idf_root" --tools "$idf_tools" --build "$RUNNER_TEMP/dango-bootloader"
       - name: Use commit time for firmware metadata
         run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
       - name: Test workspace and build firmware
@@ -75,9 +75,9 @@ jobs:
         run: |
           package_dir="$RUNNER_TEMP/firmware-release"
           if [ "$RELEASE_REF_TYPE" = tag ]; then
-            python3 tools/release/package.py build --out "$package_dir" --tag "$RELEASE_REF_NAME" --bootloader target/bootloader/bootloader/bootloader.bin
+            python3 tools/release/package.py build --out "$package_dir" --tag "$RELEASE_REF_NAME" --bootloader "$RUNNER_TEMP/dango-bootloader/bootloader/bootloader.bin"
           else
-            python3 tools/release/package.py build --out "$package_dir" --bootloader target/bootloader/bootloader/bootloader.bin
+            python3 tools/release/package.py build --out "$package_dir" --bootloader "$RUNNER_TEMP/dango-bootloader/bootloader/bootloader.bin"
           fi
           python3 tools/release/package.py verify "$package_dir"
       - name: Save release artifacts

@@ -34,22 +34,8 @@ pub fn request_stop() {
     STOP.store(true, Ordering::Release);
 }
 static STOPPED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-struct Bluetooth {
-    epoch: u32,
-    format: Option<Format>,
-    active: bool,
-    queue: Option<PcmQueue>,
-    drops: u32,
-}
-
-static BT: Mutex<CriticalSectionRawMutex, RefCell<Bluetooth>> =
-    Mutex::new(RefCell::new(Bluetooth {
-        epoch: 0,
-        format: None,
-        active: false,
-        queue: None,
-        drops: 0,
-    }));
+static BT: Mutex<CriticalSectionRawMutex, RefCell<super::Bluetooth>> =
+    Mutex::new(RefCell::new(super::Bluetooth::new()));
 struct Request {
     format: Format,
     source: Source,
@@ -79,13 +65,9 @@ impl Request {
                 super::capture::close(id, result.err());
                 PENDING.store(false, Ordering::Release);
             }
-            Source::Record { data, .. } => DONE.signal(result.map(|()| {
-                let mut bytes = wav::header(self.format, data.len() as u32)
-                    .unwrap()
-                    .to_vec();
-                bytes.extend_from_slice(&data);
-                bytes
-            })),
+            Source::Record { data, .. } => {
+                DONE.signal(result.and_then(|()| wav::finish_recording(self.format, data)))
+            }
             Source::Wave { .. } => DONE.signal(result.map(|()| Vec::new())),
         }
     }
@@ -164,44 +146,24 @@ pub fn mute(value: bool) {
     CHANGED.store(true, Ordering::Release);
     update(|s| s.muted = value);
 }
+/// The Classic lifecycle is the sole owner of queue installation and teardown.
+pub fn prepare_bluetooth_pcm() -> Result<(), &'static str> {
+    let queue =
+        PcmQueue::try_new(BLUETOOTH_QUEUE_FRAMES).map_err(|_| "PCM queue allocation failed")?;
+    BT.lock(|v| v.borrow_mut().queue = Some(queue));
+    Ok(())
+}
+pub fn release_bluetooth_pcm() {
+    drop(BT.lock(|v| v.borrow_mut().release_queue()));
+}
 pub fn bluetooth_format(rate: u32, channels: u8) {
-    BT.lock(|v| {
-        let mut v = v.borrow_mut();
-        v.epoch = v.epoch.wrapping_add(1);
-        v.format = Format::new(rate, channels).ok();
-        if let Some(q) = &mut v.queue {
-            q.clear();
-        }
-    });
+    BT.lock(|v| v.borrow_mut().set_format(rate, channels));
 }
 pub fn bluetooth_active(on: bool) {
-    BT.lock(|v| {
-        let mut v = v.borrow_mut();
-
-        v.epoch = v.epoch.wrapping_add(1);
-        v.active = on;
-        if let Some(q) = &mut v.queue {
-            q.clear();
-        }
-    });
+    BT.lock(|v| v.borrow_mut().set_active(on));
 }
 pub fn bluetooth_pcm(bytes: &[u8]) {
-    BT.lock(|v| {
-        let mut v = v.borrow_mut();
-        if !v.active {
-            return;
-        }
-        let Some(f) = v.format else {
-            return;
-        };
-        let rejected = v
-            .queue
-            .as_mut()
-            .is_some_and(|q| q.push(bytes, f.channels).is_err());
-        if rejected {
-            v.drops = v.drops.saturating_add(1);
-        }
-    });
+    BT.lock(|v| v.borrow_mut().push(bytes));
 }
 pub fn status() -> String {
     let s = snapshot();
@@ -297,12 +259,13 @@ pub async fn execute(command: Command) -> String {
         Command::Record { path, ms } => {
             save = Some(path);
             let frames = 16 * u32::from(ms);
+            let data = match wav::recording_buffer(frames as usize * Format::SPEECH.frame_bytes()) {
+                Ok(data) => data,
+                Err(error) => return format!("@err audio {error}"),
+            };
             Request {
                 format: Format::SPEECH,
-                source: Source::Record {
-                    data: Vec::with_capacity(frames as usize * 2 + 44),
-                    frames,
-                },
+                source: Source::Record { data, frames },
             }
         }
 
@@ -493,8 +456,6 @@ pub async fn task(
 ) {
     let mut io = Io::new(i2s, dma, mclk, bclk, ws, dout, din).expect("audio I2S initialization");
     let mut codec = Codec::new(pa);
-
-    BT.lock(|s| s.borrow_mut().queue = Some(PcmQueue::new(BLUETOOTH_QUEUE_FRAMES)));
 
     READY.store(true, Ordering::Release);
     let mut stream = None;

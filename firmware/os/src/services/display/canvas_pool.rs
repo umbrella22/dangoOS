@@ -31,8 +31,10 @@
 //! comment.
 
 use alloc::boxed::Box;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
+use crate::companion::HomeFrame;
 use crate::platform::runtime::memory::PixelMemory;
 use board_s31::pixels::{PixelFormat, PixelSource};
 
@@ -48,9 +50,9 @@ struct Slot {
     state: AtomicU8,
     /// Publication sequence number; larger is newer.
     seq: AtomicU32,
-    /// Encoding of the published words; protected by the same READY/READING
-    /// ownership boundary as their pixels. Native words remain the default.
-    big_endian: AtomicBool,
+    /// Only accessed under a WRITING or READING lease, like the pixels.
+    big_endian: Cell<bool>,
+    home: Cell<Option<HomeFrame>>,
     ptr: *mut u16,
     len: usize,
 }
@@ -61,8 +63,8 @@ pub struct CanvasPool {
     next_seq: AtomicU32,
 }
 
-// SAFETY: the raw pointers are only dereferenced through a lease, and a lease
-// exists only after a successful compare-exchange into an exclusive state.
+// SAFETY: pixel and Cell accesses require slot ownership. Publishing releases
+// all writes before the reader acquires READING, which prevents recycling.
 unsafe impl Sync for CanvasPool {}
 // SAFETY: see above; the buffers are leaked heap memory, not thread-local.
 unsafe impl Send for CanvasPool {}
@@ -81,7 +83,8 @@ impl CanvasPool {
             Slot {
                 state: AtomicU8::new(FREE),
                 seq: AtomicU32::new(0),
-                big_endian: AtomicBool::new(false),
+                big_endian: Cell::new(false),
+                home: Cell::new(None),
                 ptr,
                 len,
             }
@@ -165,20 +168,21 @@ impl WriteLease {
 
     /// Publish the frame as the newest `READY` canvas.
     pub fn publish(self) {
-        self.publish_encoded(false);
+        self.publish_encoded(false, None);
     }
 
     /// Publish words whose in-memory bytes are RGB565 big-endian, suitable for
     /// direct panel DMA. Every color store must already use `u16::to_be`.
     pub fn publish_rgb565be(self) {
-        self.publish_encoded(true);
+        self.publish_encoded(true, None);
     }
 
-    fn publish_encoded(self, big_endian: bool) {
+    pub(crate) fn publish_encoded(self, big_endian: bool, home: Option<HomeFrame>) {
         let slot = &self.pool.slots[self.index];
         let seq = self.pool.next_seq.fetch_add(1, Ordering::Relaxed);
         slot.seq.store(seq, Ordering::Relaxed);
-        slot.big_endian.store(big_endian, Ordering::Relaxed);
+        slot.big_endian.set(big_endian);
+        slot.home.set(home);
         slot.state.store(READY, Ordering::Release);
         core::mem::forget(self);
     }
@@ -200,11 +204,14 @@ pub struct ReadLease {
 }
 
 impl ReadLease {
+    #[cfg(any(target_os = "none", test))]
+    pub(crate) fn home_frame(&self) -> Option<HomeFrame> {
+        self.pool.slots[self.index].home.get()
+    }
+
     /// Logical RGB565 colors from a native publication, for LVGL/previews.
     pub fn pixels(&self) -> &[u16] {
-        assert!(!self.pool.slots[self.index]
-            .big_endian
-            .load(Ordering::Relaxed));
+        assert!(!self.pool.slots[self.index].big_endian.get());
         self.words()
     }
 
@@ -218,10 +225,7 @@ impl ReadLease {
     /// The returned view cannot outlive this lease, including during DMA.
     pub fn source(&self, size: (u16, u16)) -> PixelSource<'_> {
         let words = self.words();
-        if self.pool.slots[self.index]
-            .big_endian
-            .load(Ordering::Relaxed)
-        {
+        if self.pool.slots[self.index].big_endian.get() {
             // SAFETY: u16 storage has no padding, is initialized by the write
             // lease, and remains immutable while this read lease exists.
             let bytes = unsafe {
@@ -238,9 +242,7 @@ impl ReadLease {
 
     /// Raw address for LVGL's canvas descriptor (host preview path).
     pub fn as_ptr(&self) -> *const u16 {
-        assert!(!self.pool.slots[self.index]
-            .big_endian
-            .load(Ordering::Relaxed));
+        assert!(!self.pool.slots[self.index].big_endian.get());
         self.pool.slots[self.index].ptr
     }
 }
