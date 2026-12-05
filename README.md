@@ -38,6 +38,30 @@
 - **听点音乐**：开启经典蓝牙后连接 `ESP-Mosaico Audio`，通过板载扬声器播放手机或电脑的音频。
 - **独立应用**：Lua 应用可通过 USB 单独安装和更新，照片与存档保存在设备中。
 
+## 和团子说话
+
+连上 Wi-Fi 后，在语音页点「开始录音」，说完点「结束并发送」。一次最多录 60 秒。团子会在转写和思考后，用板载喇叭播出回复。USB 控制台的 `voice-read` 可以读取本轮回复文字。
+
+设备直连语音需要单独配置 DeepSeek。将下面的 JSON 保存在仓库外的本机文件中，将两个占位符换成自己的 API key 和可用于 Responses 的模型名，再通过 USB 写入设备。
+
+```json
+{
+  "schema": 1,
+  "chat": {
+    "url": "https://api.deepseek.com/v1/responses",
+    "api_key": "YOUR_KEY",
+    "model": "YOUR_MODEL"
+  }
+}
+```
+
+```sh
+python3 tools/device/console.py voice-config-push /path/to/private-voice.json --port RUNTIME_PORT
+python3 tools/device/console.py voice-status --port RUNTIME_PORT
+```
+
+`configured=1` 表示设备已读取有效配置。v0.7.0 的录音转写、模型回复和语音合成共用 `chat.api_key`。原来使用其他服务地址的设备需要更新 `chat` 配置，旧的 `asr` 段会被忽略。密钥随配置保存在设备的 NAND 中，发布镜像和安装包不附带密钥。
+
 ## 设置就在手边
 
 |                                     设置首页                                      |                                       团子选择                                        |
@@ -46,13 +70,15 @@
 
 亮度、音量、灯光、震动、Wi-Fi、蓝牙、相机和存储集中在原生设置里。偏好自动保存，保存过程中显示转圈，完成后显示绿色对勾。连接 2.4 GHz WPA2 Wi-Fi 后，可以在 **设置 → 系统更新** 中检查并安装新固件。
 
+在 **设置 → 声音** 中，「音量」控制日常播放，「音量上限」设定音量达到 100% 时的 DAC 增益，可从 −60 dB 拖到 0 dB。首次设置和从旧版本升级时默认沿用 −15 dB。调节即时生效，重启后保留。例如，上限为 0 dB 时，70% 音量对应 −18 dB，80% 对应 −12 dB。
+
 上面的图片均由当前代码在主机上渲染：主页和设置使用真实 LVGL 界面，2048 使用仓库原始 Lua 应用。硬件状态以演示数据呈现。
 
 ## 安装到设备
 
 支持 **ESP-Mosaico V1.2 / ESP32-S31**，配备 480 × 480 AMOLED 触摸屏、16 MiB NOR 与 128 MiB NAND。左槽相机等功能需要对应扩展模块。
 
-v0.6.2 沿用 v0.5.0 引入的独立 Recovery 与单个 12 MiB 主应用分区，布局为 `S31ONE03`。**v0.4.4 及更早的 A/B 布局需要使用本版 `full.zip` 全量迁移，不能通过旧版无线 OTA 或本版 `main.bin` 迁移。** 使用包前核对 `SHA256SUMS` 和布局。
+v0.7.0 沿用 v0.5.0 引入的独立 Recovery 与单个 12 MiB 主应用分区，布局为 `S31ONE03`。**v0.4.4 及更早的 A/B 布局需要使用本版 `full.zip` 全量迁移。** 使用包前核对 `SHA256SUMS` 和布局。
 
 | 安装包       | 用途                                                                                 |
 | ------------ | ------------------------------------------------------------------------------------ |
@@ -107,7 +133,7 @@ python3 tools/release/package.py build --out target/release-local \
 
 显示使用 40 MHz 四线 QSPI，默认 RGB565，原生页面按变化区域刷新。`display-rgb888` 提供局部控件保留 24 位颜色的候选构建，`display-low-latency` 单独控制小区域的 TE 等待实验；两者均需按设备对照结果验收。实现、帧间隔、输入延迟口径与验证边界见[显示管线](firmware/os/DISPLAY_PIPELINE.md)。
 
-v0.6.2 减少了首页团子渲染和显示上传的工作量。动画只上传覆盖角色新旧位置和变化图标的区域，从其他页面返回或唤醒时先完整刷新。显示默认使用 RGB565、40 MHz QSPI、450 KiB PSRAM PARTIAL 绘制缓冲和两块各 16 KiB 的片内 DMA 暂存。详见 [v0.6.2 发布说明](tools/release/notes/v0.6.2.md)。
+v0.7.0 按录音时长分配语音内存，分块播放 WAV 和保存相机 JPEG，并调整 Wi-Fi 与经典蓝牙同时工作时的片内内存使用。两轮 S31 外放长句的测量条件和结果见 [v0.7.0 发布说明](tools/release/notes/v0.7.0.md)。
 
 团子行为由固件内的 Rust 运行时提供，随固件更新；不再加载 Lua 或 TS 行为脚本。
 默认前台应用引擎使用 Lua。`cargo fw-ts` 关闭默认 features 并接入外部 EmbedTS 引擎；每份固件只链接一个脚本引擎，同时选择或均未选择时构建失败。
