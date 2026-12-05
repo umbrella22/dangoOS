@@ -1,39 +1,61 @@
-//! Logical volume remains 0..100 across settings, Lua and AVRCP. The codec
-//! maps that range to a protected DAC gain before enabling the speaker.
-// ES8311 DAC register 0x32: 191 = 0 dB, one step = 0.5 dB.
-const ZERO_DB_REGISTER: u8 = 191;
-const MIN_DAC_REGISTER: u8 = 71; // -60 dB
-/// Initial board calibration: old 75% = -15 dB, 3 dB below the reported
-/// distortion onset at old 80%. Recheck with actual speaker/program material.
-pub const OUTPUT_CEILING_DB: i16 = -15;
-const _: () = assert!(OUTPUT_CEILING_DB >= -60 && OUTPUT_CEILING_DB <= 0);
-const MAX_DAC_REGISTER: u8 = (ZERO_DB_REGISTER as i16 + 2 * OUTPUT_CEILING_DB) as u8;
+//! Map logical volume (settings, apps and AVRCP) to the speaker's DAC gain.
+// ES8311 register 0x32 has 0.5 dB steps, with 0 dB at 191.
+const ZERO_DB_REGISTER: i16 = 191;
 
-pub fn dac_register(logical_percent: u8) -> Result<u8, &'static str> {
-    if logical_percent > 100 {
-        return Err("audio volume range");
+/// Full-volume gain in whole dB. The DAC's positive gain is outside the
+/// speaker control's range. Existing boards start with the original -15 dB cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputCeiling(i16);
+
+impl OutputCeiling {
+    pub const MIN_DB: i16 = -60;
+    pub const MAX_DB: i16 = 0;
+    pub const DEFAULT: Self = Self(-15);
+
+    pub fn from_db(db: i64) -> Option<Self> {
+        (i64::from(Self::MIN_DB)..=i64::from(Self::MAX_DB))
+            .contains(&db)
+            .then_some(Self(db as i16))
     }
-    Ok(MIN_DAC_REGISTER
-        + (u16::from(logical_percent) * u16::from(MAX_DAC_REGISTER - MIN_DAC_REGISTER) / 100) as u8)
+
+    pub const fn db(self) -> i16 {
+        self.0
+    }
+
+    pub fn dac_register(self, percent: u8) -> Result<u8, &'static str> {
+        if percent > 100 {
+            return Err("audio volume range");
+        }
+        let floor = ZERO_DB_REGISTER + 2 * Self::MIN_DB;
+        let span = 2 * (self.0 - Self::MIN_DB);
+        Ok((floor + i16::from(percent) * span / 100) as u8)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn all_volume_sources_keep_full_logical_range_under_speaker_ceiling() {
-        assert_eq!(dac_register(0), Ok(71));
-        assert_eq!(dac_register(100), Ok(161));
-        assert_eq!(191i16 - i16::from(dac_register(100).unwrap()), 30);
-        let registers: alloc::vec::Vec<_> = (0..=100).map(|v| dac_register(v).unwrap()).collect();
-        assert!(registers
-            .windows(2)
-            .all(|p| p[0] <= p[1] && p[1] - p[0] <= 1));
-        assert!(registers.iter().all(|v| *v <= 161));
-        // Upper logical range still changes gain, including remote 100%.
-        assert!(registers[80] < registers[90] && registers[90] < registers[100]);
-        for invalid in 101..=255 {
-            assert!(dac_register(invalid).is_err());
+    fn original_curve_and_adjustable_full_volume_gain() {
+        for percent in 0..=100u8 {
+            assert_eq!(
+                OutputCeiling::DEFAULT.dac_register(percent),
+                Ok(71 + (u16::from(percent) * 90 / 100) as u8)
+            );
+        }
+        for db in OutputCeiling::MIN_DB..=OutputCeiling::MAX_DB {
+            let ceiling = OutputCeiling::from_db(i64::from(db)).unwrap();
+            let full = (191 + 2 * db) as u8;
+            let mut previous = ceiling.dac_register(0).unwrap();
+            assert_eq!(previous, 71);
+            for percent in 1..=100 {
+                let register = ceiling.dac_register(percent).unwrap();
+                assert!((previous..=full).contains(&register));
+                previous = register;
+            }
+            assert_eq!(previous, full);
+            assert!(ceiling.dac_register(101).is_err());
         }
     }
 }

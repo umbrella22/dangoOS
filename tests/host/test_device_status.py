@@ -22,6 +22,18 @@ class DeviceStatusTest(unittest.TestCase):
             self.api.main()
         return out.getvalue()
 
+    def test_standby_waits_for_the_visible_frame_and_keeps_the_first_cause(self):
+        FakeSerial.replies = [
+            b"@ok screen-off state=screen-off\n",
+            b"@ok power-status state=active frame_ready=0 wake_reason=touch-irq\n",
+            b"@ok power-status state=active frame_ready=1 wake_reason=touch-irq\n",
+            b"@ok screen-on state=active\n",
+        ]
+        with patch.object(self.api.time, "sleep"):
+            output = self.cli("screen-off", "10")
+        self.assertIn("frame_ready=1 wake_reason=touch-irq", output)
+        self.assertEqual(FakeSerial.instances[0].writes.count(b"@mosaico power-status\n"), 2)
+
     def test_invalid_parameters_never_open_a_port(self):
         for action, value in [("screen-off", "0"), ("screen-off", "61"), ("screen-off", "+3"), ("screen-off", "٣")]:
             with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

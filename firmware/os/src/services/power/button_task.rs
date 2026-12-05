@@ -69,7 +69,9 @@ pub fn request_low_battery() {
         true
     });
     if first {
-        crate::services::power::coordinator::wake();
+        crate::services::power::coordinator::wake_for(
+            crate::services::power::standby::WakeReason::Shutdown,
+        );
         crate::services::feedback::lights::begin_shutdown();
         crate::services::feedback::haptic::set_enabled(false);
         crate::services::camera::task::set_ui_preview(false);
@@ -133,7 +135,9 @@ pub async fn button_task(ai: Input<'static>, boot: Input<'static>, mut power: Ou
         for (index, pressed) in [ai.is_low(), boot.is_low()].into_iter().enumerate() {
             let update = keys[index].sample(now, pressed);
             if let Some(pressed) = update.edge {
-                crate::services::power::coordinator::wake();
+                crate::services::power::coordinator::wake_for(
+                    crate::services::power::standby::WakeReason::Button,
+                );
                 critical_section::with(|cs| {
                     SNAPSHOT.borrow_ref_mut(cs).edge(index, pressed, now as u32)
                 });

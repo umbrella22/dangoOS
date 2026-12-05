@@ -2,6 +2,12 @@
 #[path = "build/fonts.rs"]
 mod fonts;
 fn main() {
+    // esp-rtos adds 6 KiB to radio task stacks at optimization levels 0 and 1.
+    // The Classic timer uses the fallible thread constructor directly.
+    println!("cargo:rustc-check-cfg=cfg(radio_extra_stack)");
+    if matches!(std::env::var("OPT_LEVEL").as_deref(), Ok("0" | "1")) {
+        println!("cargo:rustc-cfg=radio_extra_stack");
+    }
     println!("cargo:rerun-if-changed=build/fonts.rs");
     fonts::generate();
     println!("cargo:rerun-if-env-changed=DANGO_EMBEDSCOPE_BUILD_ID");

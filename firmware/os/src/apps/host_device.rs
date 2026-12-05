@@ -12,7 +12,7 @@ pub fn service_snapshot(controls_blocked: bool) -> app_host::ServiceSnapshot {
             state: a.state.name(),
             sample_rate_hz: a.rate,
             volume: a.volume,
-            output_ceiling_db: audio::volume::OUTPUT_CEILING_DB,
+            output_ceiling_db: a.output_ceiling.db(),
             muted: a.muted,
             tx_frames: a.tx_frames,
             rx_frames: a.rx_frames,

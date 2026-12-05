@@ -99,6 +99,7 @@ impl Sync {
                     app.hub_mut().settings = initial;
                     self.value = initial;
                     plane::set_brightness(initial.brightness);
+                    crate::services::audio::task::set_output_ceiling(initial.audio_output_ceiling);
                     crate::services::audio::task::volume(initial.audio_volume);
                     crate::services::audio::task::mute(initial.audio_muted);
                     lights::set_enabled(initial.lights);
@@ -231,6 +232,9 @@ impl Sync {
             }
         }
         if current != self.value {
+            if current.audio_output_ceiling != self.value.audio_output_ceiling {
+                crate::services::audio::task::set_output_ceiling(current.audio_output_ceiling);
+            }
             if current.audio_volume != self.value.audio_volume {
                 crate::services::audio::task::volume(current.audio_volume);
             }

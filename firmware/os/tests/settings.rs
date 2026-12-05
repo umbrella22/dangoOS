@@ -386,7 +386,40 @@ fn categories_controls_and_wifi_password_use_native_events() {
     assert!((40..=80).contains(&app.hub().settings.audio_volume));
     tap(&mut ui, &mut app, 388, 246);
     assert!(app.hub().settings.audio_muted);
+    let volume = app.hub().settings.audio_volume;
+    let slider = unsafe {
+        let title = label(sys::lv_screen_active(), "音量上限").unwrap();
+        let card = sys::lv_obj_get_parent(sys::lv_obj_get_parent(title));
+        assert!(label(card, "-15 dB").is_some());
+        let mut bounds = core::mem::zeroed();
+        sys::lv_obj_get_coords(find(card, &raw const lv_slider_class).unwrap(), &mut bounds);
+        bounds
+    };
+    // Hold one pointer down across both ends and a middle position. Each
+    // move must change the label while the user is still dragging.
+    let width = slider.x2 - slider.x1 + 1;
+    Y.store((slider.y1 + slider.y2) / 2, Ordering::Relaxed);
+    X.store(slider.x1 + 3 * width / 4, Ordering::Relaxed);
+    DOWN.store(true, Ordering::Relaxed);
+    run(&mut ui, &mut app, 80);
+    for (x, db) in [
+        (slider.x1, -60),
+        (slider.x2 + 1, 0),
+        (slider.x1 + width / 2, -30),
+    ] {
+        X.store(x, Ordering::Relaxed);
+        run(&mut ui, &mut app, 100);
+        assert_eq!(app.hub().settings.audio_output_ceiling.db(), db);
+        assert!(unsafe { label(sys::lv_screen_active(), &format!("{db} dB")).is_some() });
+        assert_eq!(app.hub().settings.audio_volume, volume);
+        assert!(app.hub().settings.audio_muted);
+    }
+    DOWN.store(false, Ordering::Relaxed);
+    run(&mut ui, &mut app, 100);
     capture("02-audio", &pixels);
+    tap(&mut ui, &mut app, 60, 48);
+    tap_label(&mut ui, &mut app, "声音");
+    assert!(unsafe { label(sys::lv_screen_active(), "-30 dB").is_some() });
     tap(&mut ui, &mut app, 60, 48);
     tap_label(&mut ui, &mut app, "灯光与震动");
     assert_eq!(app.settings_page(), settings::Page::Feedback);

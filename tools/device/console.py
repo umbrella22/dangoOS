@@ -107,7 +107,7 @@ class Device:
         for line in self.lines(time.monotonic() + timeout):
             if line.startswith("@ok") or line.startswith("@err"):
                 return line
-            if self.echo or line.startswith(("@wifi-ap ", "@voice-heap ", "@voice-error ", "@voice-record ")):
+            if self.echo or line.startswith(("@bt-", "@wifi-ap ", "@voice-heap ", "@voice-error ", "@voice-record ")):
                 print(line)
         raise SystemExit("no reply from the device (is the port right, is the firmware new enough?)")
 
@@ -391,14 +391,16 @@ def screen_off(dev, seconds):
     try:
         print(dev.command(f"screen-off {seconds}", timeout=10.0))
         deadline = time.monotonic() + seconds + 3.0
-        last_state = None
+        last = None
         while time.monotonic() < deadline:
             status = dev.command("power-status")
-            state = response_fields(status).get("state")
-            if state != last_state:
+            fields = response_fields(status)
+            state = fields.get("state")
+            frame_ready = fields.get("frame_ready")
+            if (state, frame_ready) != last:
                 print(status)
-                last_state = state
-            if state == "active":
+                last = (state, frame_ready)
+            if state == "active" and frame_ready in (None, "1"):
                 return
             if state == "fault":
                 raise SystemExit("Panel restore failed; inspect power-status and retry screen-on.")

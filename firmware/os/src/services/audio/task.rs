@@ -1,9 +1,10 @@
 //! One owner for codec and I2S. File IO runs on the caller's thread; the DMA
 //! worker runs on an interrupt executor and never enters VFS or flash writes.
+use crate::services::radio::trace::{self, Stage};
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use core::{
     cell::RefCell,
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use embassy_futures::select::{select, Either};
 use embassy_sync::{
@@ -24,8 +25,6 @@ use {
 };
 static INFO: Mutex<CriticalSectionRawMutex, RefCell<Snapshot>> =
     Mutex::new(RefCell::new(Snapshot::new()));
-static VOLUME: AtomicU8 = AtomicU8::new(50);
-static MUTED: AtomicBool = AtomicBool::new(false);
 static CHANGED: AtomicBool = AtomicBool::new(false);
 static READY: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicBool = AtomicBool::new(false);
@@ -168,26 +167,32 @@ pub fn remote_volume(value: u8) {
 }
 fn set_volume(value: u8, notify_remote: bool) {
     if value <= 100 {
-        VOLUME.store(value, Ordering::Release);
-        CHANGED.store(true, Ordering::Release);
-        update(|s| s.volume = value);
-        CONTROL.signal(());
+        change_output(|s| s.volume = value);
         if notify_remote {
             crate::services::radio::device::classic::volume_changed();
         }
     }
 }
 pub fn mute(value: bool) {
-    MUTED.store(value, Ordering::Release);
+    change_output(|s| s.muted = value);
+}
+pub fn set_output_ceiling(value: super::volume::OutputCeiling) {
+    change_output(|s| s.output_ceiling = value);
+}
+fn change_output(f: impl FnOnce(&mut Snapshot)) {
+    update(f);
     CHANGED.store(true, Ordering::Release);
-    update(|s| s.muted = value);
     CONTROL.signal(());
+}
+async fn apply_output(codec: &mut Codec) -> Result<(), &'static str> {
+    let s = snapshot();
+    codec.output(s.volume, s.output_ceiling, s.muted).await
 }
 /// The Classic lifecycle is the sole owner of queue installation and teardown.
 pub fn prepare_bluetooth_pcm() -> Result<(), &'static str> {
     let queue =
         PcmQueue::try_new(BLUETOOTH_QUEUE_FRAMES).map_err(|_| "PCM queue allocation failed")?;
-    BT.lock(|v| v.borrow_mut().queue = Some(queue));
+    BT.lock(|v| v.borrow_mut().install_queue(queue));
     Ok(())
 }
 pub fn release_bluetooth_pcm() {
@@ -202,23 +207,29 @@ pub fn bluetooth_active(on: bool) {
     CONTROL.signal(());
 }
 pub fn bluetooth_pcm(bytes: &[u8]) {
-    let ready = BT.lock(|v| {
+    trace::record(Stage::Packet);
+    let (ready, first_accepted) = BT.lock(|v| {
         let mut bt = v.borrow_mut();
-        let before = bt.queue.as_ref().map_or(0, PcmQueue::len);
-        bt.push(bytes);
-        bt.active
-            && bt.format.is_some_and(|format| {
-                let needed = bluetooth_prefill_frames(format);
-                before < needed && bt.queue.as_ref().is_some_and(|q| q.len() >= needed)
-            })
+        let first = bt.progress.accepted_frames == 0;
+        let ready = bt.push(bytes);
+        (ready, first && bt.progress.accepted_frames != 0)
     });
+    if first_accepted {
+        trace::record(Stage::Queued);
+    }
     if ready {
         CONTROL.signal(());
     }
 }
+pub(crate) fn bluetooth_progress() -> (super::BluetoothProgress, usize) {
+    BT.lock(|v| {
+        let bt = v.borrow();
+        (bt.progress, bt.queue.as_ref().map_or(0, PcmQueue::len))
+    })
+}
 pub fn status() -> String {
     let s = snapshot();
-    let result = format!("@ok audio-status state={} rate={} volume={} muted={} output_ceiling_db={} tx_frames={} rx_frames={} underruns={} overruns={} peak={} error={}",s.state.name(),s.rate,s.volume,u8::from(s.muted),super::volume::OUTPUT_CEILING_DB,s.tx_frames,s.rx_frames,s.underruns,s.overruns,s.peak,s.error.unwrap_or("none"));
+    let result = format!("@ok audio-status state={} rate={} volume={} muted={} output_ceiling_db={} tx_frames={} rx_frames={} underruns={} overruns={} peak={} error={}",s.state.name(),s.rate,s.volume,u8::from(s.muted),s.output_ceiling.db(),s.tx_frames,s.rx_frames,s.underruns,s.overruns,s.peak,s.error.unwrap_or("none"));
 
     result
 }
@@ -398,12 +409,8 @@ async fn start(
     let mut primed = 0;
     let result = {
         let configure = async {
-            codec
-                .start(rate, VOLUME.load(Ordering::Acquire), true)
-                .await?;
-            codec
-                .mute(MUTED.load(Ordering::Acquire) || VOLUME.load(Ordering::Acquire) == 0)
-                .await
+            codec.start(rate).await?;
+            apply_output(codec).await
         };
         let mut configure = core::pin::pin!(configure);
         loop {
@@ -510,7 +517,17 @@ fn pump_stream(
         && local
             .as_ref()
             .is_some_and(|r| matches!(r.source, Source::Speech(_) | Source::Wave(_)));
-    let drops = BT.lock(|b| b.borrow().drops);
+    let (drops, first_underrun) = BT.lock(|b| {
+        let mut bt = b.borrow_mut();
+        let first = bt_mode && silence != 0 && bt.progress.underruns == 0;
+        if bt_mode && silence != 0 {
+            bt.progress.underruns = bt.progress.underruns.saturating_add(1);
+        }
+        (bt.drops, first)
+    });
+    if first_underrun {
+        trace::record(Stage::Underrun);
+    }
     update(|s| {
         s.tx_frames = s.tx_frames.saturating_add(tx as u32);
         s.rx_frames = s.rx_frames.saturating_add((rx / 4) as u32);
@@ -645,6 +662,13 @@ pub async fn task(
                         {
                             super::capture::ready(*id);
                         }
+                        if bt_mode {
+                            trace::record(Stage::Playing);
+                            BT.lock(|b| {
+                                let mut bt = b.borrow_mut();
+                                bt.progress.starts = bt.progress.starts.saturating_add(1);
+                            });
+                        }
                         stream = Some(s);
                         configured = true;
                         last_progress = Instant::now();
@@ -733,12 +757,8 @@ pub async fn task(
             }
         }
         if CHANGED.swap(false, Ordering::AcqRel) && stream.is_some() {
-            let v = VOLUME.load(Ordering::Acquire);
             let r = {
-                let configure = async {
-                    codec.volume(v).await?;
-                    codec.mute(MUTED.load(Ordering::Acquire) || v == 0).await
-                };
+                let configure = apply_output(&mut codec);
                 let mut configure = core::pin::pin!(configure);
                 loop {
                     match select(configure.as_mut(), Timer::after_millis(2)).await {

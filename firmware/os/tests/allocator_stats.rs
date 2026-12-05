@@ -107,3 +107,59 @@ fn moving_resize_preserves_bytes_and_failed_resize_preserves_the_old_block() {
     assert!(unsafe { heap.try_deallocate(guard, layout) });
     assert_eq!(heap.block_stats(), initial);
 }
+
+#[test]
+fn exact_totals_and_largest_match_the_physical_walk_after_every_mutation() {
+    let mut pool = vec![0u8; 96 * 1024];
+    // Include leading alignment loss and an unusable tail in the source pool.
+    let mut heap = unsafe { TlsfHeap::new(pool.as_mut_ptr().add(3), pool.len() - 11) };
+    let initial = heap.walked_stats();
+    let mut live = Vec::new();
+    let mut seed = 0x0531_cf71u32;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize
+    };
+    for _ in 0..6000 {
+        let size = 1 + random() % 8192;
+        match random() % 4 {
+            0 if !live.is_empty() => {
+                let (ptr, layout) = live.swap_remove(random() % live.len());
+                assert!(unsafe { heap.try_deallocate(ptr, layout) });
+            }
+            1 if !live.is_empty() => {
+                let index = random() % live.len();
+                let (ptr, old) = live[index];
+                let new = Layout::from_size_align(size, old.align()).unwrap();
+                if let Some(moved) = unsafe { heap.reallocate(ptr, new) } {
+                    assert_eq!(moved.as_ptr() as usize % new.align(), 0);
+                    live[index] = (moved, new);
+                }
+            }
+            _ => {
+                let layout = Layout::from_size_align(size, 1 << (random() % 13)).unwrap();
+                if let Some(ptr) = heap.allocate(layout) {
+                    live.push((ptr, layout));
+                }
+            }
+        }
+        assert_eq!(heap.block_stats(), heap.walked_stats());
+    }
+    for (ptr, layout) in live {
+        assert!(unsafe { heap.try_deallocate(ptr, layout) });
+    }
+    assert_eq!(heap.block_stats(), initial);
+    let tiny = Layout::from_size_align(1, 1).unwrap();
+    let mut packed = Vec::new();
+    while let Some(ptr) = heap.allocate(tiny) {
+        packed.push(ptr);
+    }
+    assert_eq!(heap.block_stats(), heap.walked_stats());
+    assert_eq!((heap.free(), heap.block_stats().largest), (0, 0));
+    for ptr in packed {
+        assert!(unsafe { heap.try_deallocate(ptr, tiny) });
+    }
+    assert_eq!(heap.block_stats(), initial);
+}

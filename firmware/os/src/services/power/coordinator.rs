@@ -1,8 +1,9 @@
 //! The UI owns standby admission and lifecycle; the plane owns panel commands.
 //! No PMU, rail, clock, filesystem, or MCU sleep operations occur here.
+use crate::services::power::standby::{Command, Policy, State, WakeReason};
 use alloc::{format, string::String};
 use core::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     sync::atomic::{AtomicU32, Ordering},
 };
 use embassy_futures::select::{select, Either};
@@ -12,16 +13,11 @@ use {
     crate::services::display::status::{BRIGHTNESS_RESTORED, FIRST_FRAME},
     crate::services::power::wake::WakeCycle,
 };
-use {
-    crate::services::power::standby::Command, crate::services::power::standby::Policy,
-    crate::services::power::standby::State,
-};
 
-static WAKE_EPOCH: AtomicU32 = AtomicU32::new(0);
 static NEXT_REQUEST: AtomicU32 = AtomicU32::new(1);
 static ACTIVE_REQUEST: AtomicU32 = AtomicU32::new(0);
-static STATE: critical_section::Mutex<Cell<State>> =
-    critical_section::Mutex::new(Cell::new(State::Active));
+static POLICY: critical_section::Mutex<RefCell<Policy>> =
+    critical_section::Mutex::new(RefCell::new(Policy::new()));
 static RESTORE: critical_section::Mutex<Cell<WakeCycle>> =
     critical_section::Mutex::new(Cell::new(WakeCycle::new()));
 static PENDING: Signal<CriticalSectionRawMutex, Request> = Signal::new();
@@ -33,11 +29,18 @@ struct Request {
     wake_epoch: u32,
 }
 
-/// A generation, rather than a consumable edge: input during Sleep In survives
-/// the panel acknowledgement and forces Sleep Out immediately afterwards.
-pub fn wake() {
-    WAKE_EPOCH.fetch_add(1, Ordering::AcqRel);
+fn with_policy<T>(f: impl FnOnce(&mut Policy) -> T) -> T {
+    critical_section::with(|cs| f(&mut POLICY.borrow_ref_mut(cs)))
 }
+
+pub fn wake_for(reason: WakeReason) {
+    with_policy(|p| p.wake(reason, Instant::now().as_millis()));
+}
+
+pub fn wake() {
+    wake_for(WakeReason::Work);
+}
+
 fn update_restore(f: impl FnOnce(&mut WakeCycle)) {
     critical_section::with(|cs| {
         let mut restore = RESTORE.borrow(cs).get();
@@ -62,8 +65,8 @@ pub fn brightness_done(cycle: u32) {
         t.brightness_done(cycle);
     });
 }
-fn snapshot() -> (State, WakeCycle) {
-    critical_section::with(|cs| (STATE.borrow(cs).get(), RESTORE.borrow(cs).get()))
+fn snapshot() -> (Policy, WakeCycle) {
+    critical_section::with(|cs| (*POLICY.borrow_ref(cs), RESTORE.borrow(cs).get()))
 }
 fn frame_ready_from(state: State, t: WakeCycle) -> bool {
     state == State::Active
@@ -74,16 +77,18 @@ fn frame_ready_from(state: State, t: WakeCycle) -> bool {
         }
 }
 fn frame_ready() -> bool {
-    let (state, t) = snapshot();
-    frame_ready_from(state, t)
+    let (p, t) = snapshot();
+    frame_ready_from(p.state(), t)
 }
 fn state() -> State {
-    critical_section::with(|cs| STATE.borrow(cs).get())
+    with_policy(|p| p.state())
 }
 pub fn status() -> String {
-    let (state, t) = snapshot();
+    let (p, t) = snapshot();
+    let state = p.state();
+    let (reason, elapsed) = p.last_wake.map_or(("none", 0), |(r, ms)| (r.name(), ms));
     format!(
-        "@ok power-status state={} mcu=running mode=manual cycle={} frame_ready={}",
+        "@ok power-status state={} mcu=running mode=manual cycle={} frame_ready={} wake_reason={reason} wake_after_ms={elapsed}",
         state.name(),
         t.cycle,
         frame_ready_from(state, t) as u8
@@ -95,7 +100,7 @@ pub async fn execute(command: Command) -> String {
         return status();
     }
     if command == Command::ScreenOn {
-        wake();
+        wake_for(WakeReason::ScreenOn);
     }
     match request(command).await {
         Ok(()) => format!("@ok {} state={}", command.verb(), state().name()),
@@ -120,7 +125,7 @@ async fn request(command: Command) -> Result<(), &'static str> {
     PENDING.signal(Request {
         id,
         command,
-        wake_epoch: WAKE_EPOCH.load(Ordering::Acquire),
+        wake_epoch: with_policy(|p| p.epoch()),
     });
     let deadline = Instant::now() + embassy_time::Duration::from_secs(5);
     let result = loop {
@@ -128,7 +133,7 @@ async fn request(command: Command) -> Result<(), &'static str> {
             Either::First((reply_id, result)) if reply_id == id => break result,
             Either::First(_) => continue, // Late reply to a cancelled request.
             Either::Second(()) => {
-                wake();
+                wake_for(WakeReason::RequestTimeout);
                 break Err("power service timeout; wake requested");
             }
         }
@@ -155,10 +160,32 @@ pub async fn ensure_awake() -> bool {
     frame_ready()
 }
 
+fn begin_standby(seconds: u8, epoch: u32) -> Result<(), &'static str> {
+    critical_section::with(|cs| {
+        POLICY
+            .borrow_ref_mut(cs)
+            .request(seconds, Instant::now().as_millis(), epoch)?;
+        let mut cycle = RESTORE.borrow(cs).get();
+        cycle.begin();
+        RESTORE.borrow(cs).set(cycle);
+        Ok(())
+    })
+}
+
+fn forced_wake() -> Option<WakeReason> {
+    if crate::services::power::button_task::shutdown_requested() {
+        Some(WakeReason::Shutdown)
+    } else if crate::services::update::boot::device::active() {
+        Some(WakeReason::Work)
+    } else if !crate::console::transport::connected() {
+        Some(WakeReason::Disconnect)
+    } else {
+        None
+    }
+}
+
 pub struct Coordinator {
-    policy: Policy,
     restore_haptics: bool,
-    last_epoch: u32,
 }
 pub struct Poll {
     pub paused: bool,
@@ -167,25 +194,17 @@ pub struct Poll {
 impl Coordinator {
     pub const fn new() -> Self {
         Self {
-            policy: Policy::new(),
             restore_haptics: true,
-            last_epoch: 0,
         }
     }
-    fn publish(&self) {
-        critical_section::with(|cs| STATE.borrow(cs).set(self.policy.state()));
-    }
-
     async fn restore(&mut self) -> bool {
         update_restore(WakeCycle::restoring);
-        self.publish();
         let restored = crate::services::display::plane::set_sleep(false).await;
-        self.policy.restored(restored);
+        with_policy(|p| p.restored(restored));
         if restored {
             crate::services::feedback::lights::set_suspended(false);
             crate::services::feedback::haptic::set_enabled(self.restore_haptics);
         }
-        self.publish();
         log::info!("power: restore={} (fresh full frame required)", restored);
         restored
     }
@@ -194,20 +213,13 @@ impl Coordinator {
     /// state, not a cached permission from the console or a timer callback.
     pub async fn poll(&mut self, blocker: Option<&'static str>) -> Poll {
         let mut redraw = false;
-        let epoch = WAKE_EPOCH.load(Ordering::Acquire);
-        if matches!(self.policy.state(), State::Entering | State::ScreenOff)
-            && (crate::services::power::button_task::shutdown_requested()
-                || crate::services::update::boot::device::active()
-                || !crate::console::transport::connected())
-        {
-            self.policy.wake();
+        if matches!(state(), State::Entering | State::ScreenOff) {
+            if let Some(reason) = forced_wake() {
+                wake_for(reason);
+            }
+            with_policy(|p| p.poll(Instant::now().as_millis()));
         }
-        if self.policy.state() == State::Fault && epoch != self.last_epoch {
-            self.policy.wake();
-        }
-        self.last_epoch = epoch;
-        self.policy.poll(Instant::now().as_millis(), epoch);
-        if self.policy.state() == State::Restoring {
+        if state() == State::Restoring {
             redraw |= self.restore().await;
         }
 
@@ -215,11 +227,10 @@ impl Coordinator {
             if ACTIVE_REQUEST.load(Ordering::Acquire) == request.id {
                 let result = match request.command {
                     Command::Status => Ok(()),
+                    Command::ScreenOn if state() == State::Active => Ok(()),
                     Command::ScreenOn => {
-                        self.policy.wake();
-                        if self.policy.state() == State::Active {
-                            Ok(())
-                        } else if self.restore().await {
+                        wake_for(WakeReason::ScreenOn);
+                        if self.restore().await {
                             redraw = true;
                             Ok(())
                         } else {
@@ -246,17 +257,9 @@ impl Coordinator {
                             });
                         if let Some(error) = blocker {
                             Err(error)
-                        } else if request.wake_epoch != WAKE_EPOCH.load(Ordering::Acquire) {
-                            Err("input or work arrived")
-                        } else if let Err(error) = self.policy.request(
-                            seconds,
-                            Instant::now().as_millis(),
-                            request.wake_epoch,
-                        ) {
+                        } else if let Err(error) = begin_standby(seconds, request.wake_epoch) {
                             Err(error)
                         } else {
-                            update_restore(WakeCycle::begin);
-                            self.publish();
                             self.restore_haptics = crate::services::feedback::haptic::enabled();
                             crate::services::feedback::lights::set_suspended(true);
                             let quiet = if crate::services::feedback::haptic::available() {
@@ -275,20 +278,13 @@ impl Coordinator {
                             let entered =
                                 quiet && crate::services::display::plane::set_sleep(true).await;
                             if ACTIVE_REQUEST.load(Ordering::Acquire) != request.id {
-                                wake();
+                                wake_for(WakeReason::RequestTimeout);
                             }
-                            self.policy.entered(
-                                entered,
-                                Instant::now().as_millis(),
-                                WAKE_EPOCH.load(Ordering::Acquire),
-                            );
-                            if crate::services::power::button_task::shutdown_requested()
-                                || !crate::console::transport::connected()
-                            {
-                                self.policy.wake();
+                            if let Some(reason) = forced_wake() {
+                                wake_for(reason);
                             }
-                            self.publish();
-                            if self.policy.state() == State::Restoring {
+                            with_policy(|p| p.entered(entered, Instant::now().as_millis()));
+                            if state() == State::Restoring {
                                 redraw |= self.restore().await;
                                 Err(if entered {
                                     "standby interrupted; wake requested"
@@ -305,9 +301,8 @@ impl Coordinator {
                 DONE.signal((request.id, result));
             }
         }
-        self.publish();
         Poll {
-            paused: self.policy.state() != State::Active,
+            paused: state() != State::Active,
             redraw,
         }
     }

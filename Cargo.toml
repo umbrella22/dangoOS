@@ -89,6 +89,8 @@ opt-level = "s"
 
 
 [patch.crates-io]
+# Exact TLSF free totals and largest-class diagnostics for the S31 allocator.
+rlsf = { path = "vendor/rlsf" }
 # Preserve the actual 0.4.0 source and local reconnect patches; terminate stale IN transfers on reset.
 embassy-usb-synopsys-otg = { path = "vendor/embassy-usb-synopsys-otg" }
 
@@ -97,7 +99,7 @@ embassy-usb-synopsys-otg = { path = "vendor/embassy-usb-synopsys-otg" }
 esp-wifi-sys-esp32s31 = { path = "vendor/esp-wifi-sys-esp32s31" }
 
 [patch."https://github.com/esp-rs/esp-hal"]
-# Expose TLSF block snapshots without adding work to allocation/deallocation.
+# Expose exact per-region totals, free blocks and largest free payload.
 esp-alloc = { path = "vendor/esp-alloc" }
 # S31 controller linked-list buffers require internal RAM even with a PSRAM heap.
 esp-radio = { path = "vendor/esp-radio" }

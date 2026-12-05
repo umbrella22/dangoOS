@@ -9,6 +9,8 @@ pub(crate) struct TlsfHeap {
     heap: Heap,
     pool_start: usize,
     pool_end: usize,
+    block_bytes: usize,
+    occupied_blocks: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -21,6 +23,7 @@ pub(crate) struct BlockStats {
 }
 
 impl TlsfHeap {
+    #[cfg(test)]
     fn blocks(&self) -> impl Iterator<Item = rlsf::BlockInfo<'_>> {
         let start = NonNull::new(self.pool_start as *mut u8).expect("non-null TLSF pool");
         let pool = NonNull::slice_from_raw_parts(start, self.size());
@@ -29,9 +32,19 @@ impl TlsfHeap {
         unsafe { self.heap.iter_blocks(pool) }
     }
 
-    /// One walk under the allocator lock. The largest payload is for alignment 1;
-    /// callers must probe their actual Layout separately.
     pub fn block_stats(&self) -> BlockStats {
+        BlockStats {
+            used: self.used(),
+            free: self.free(),
+            largest: self.heap.largest_free_payload(),
+            occupied_blocks: self.occupied_blocks,
+            free_blocks: self.heap.free_list_totals().1,
+        }
+    }
+
+    /// Independent oracle for host regression tests.
+    #[cfg(test)]
+    pub(crate) fn walked_stats(&self) -> BlockStats {
         let mut stats = BlockStats {
             used: 0,
             free: 0,
@@ -60,6 +73,8 @@ impl TlsfHeap {
         let actual_size = unsafe { heap.insert_free_block_ptr(block).unwrap() };
 
         Self {
+            block_bytes: heap.free_list_totals().0,
+            occupied_blocks: 0,
             heap,
             pool_start: heap_bottom as usize,
             pool_end: heap_bottom as usize + actual_size.get(),
@@ -71,27 +86,18 @@ impl TlsfHeap {
     }
 
     pub fn used(&self) -> usize {
-        let mut used = 0;
-        for block in self.blocks() {
-            if block.is_occupied() {
-                used += block.size();
-            }
-        }
-        used
+        self.block_bytes - self.heap.free_list_totals().0
     }
 
     pub fn free(&self) -> usize {
-        let mut free = 0;
-        for block in self.blocks() {
-            if !block.is_occupied() {
-                free += block.max_payload_size();
-            }
-        }
-        free
+        let (bytes, blocks) = self.heap.free_list_totals();
+        bytes - blocks * (rlsf::GRANULARITY / 2)
     }
 
     pub fn allocate(&mut self, layout: Layout) -> Option<NonNull<u8>> {
-        self.heap.allocate(layout)
+        let ptr = self.heap.allocate(layout)?;
+        self.occupied_blocks += 1;
+        Some(ptr)
     }
 
     pub(crate) fn contains(&self, ptr: NonNull<u8>) -> bool {
@@ -113,6 +119,7 @@ impl TlsfHeap {
         let addr = ptr.addr().get();
         if self.pool_start <= addr && self.pool_end > addr {
             unsafe { self.heap.deallocate(ptr, layout.align()) };
+            self.occupied_blocks -= 1;
             true
         } else {
             false

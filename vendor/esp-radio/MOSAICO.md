@@ -32,3 +32,10 @@ PCM delivery, shutdown/restart, Wi-Fi coexistence, USB OTA quiescence and NAND/U
 regression with PSRAM enabled. Device results are recorded separately from
 build success in `target/audio-classic-20261028/receipt.json`. The input S31
 archives remain in the separately pinned `esp-wifi-sys-esp32s31` package.
+
+
+The raw Classic HCI pump can await `BleConnector::wait_for_packet`. It reuses
+the controller's complete-packet waker and leaves the packet in the queue
+when a simultaneous host or lifecycle event wins the wait. The pump takes the
+owned packet for the synchronous Classic H4 callback, avoiding a second copy
+and a 1,030-byte scratch buffer.

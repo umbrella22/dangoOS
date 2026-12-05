@@ -1,6 +1,6 @@
 //! Audio settings page.
 use super::components::{level_slider, list};
-use crate::services::settings::preferences::Settings;
+use crate::services::{audio::volume::OutputCeiling, settings::preferences::Settings};
 use crate::shell::{
     components::page::{font_20, row, switch, text},
     messages::AppMsg,
@@ -14,14 +14,23 @@ pub(super) fn view(s: &Settings, info: Info) -> View<AppMsg> {
         .child(level_slider(
             "volume",
             "音量",
-            0,
-            s.audio_volume,
+            0..=100,
+            i32::from(s.audio_volume),
+            "%",
             AppMsg::AudioVolume,
         ))
         .child(row(
             "audio-mute",
             "静音",
             switch("switch", s.audio_muted, AppMsg::AudioMute),
+        ))
+        .child(level_slider(
+            "audio-ceiling",
+            "音量上限",
+            i32::from(OutputCeiling::MIN_DB)..=i32::from(OutputCeiling::MAX_DB),
+            i32::from(s.audio_output_ceiling.db()),
+            " dB",
+            AppMsg::AudioOutputCeiling,
         ))
         .child(row(
             "audio-state",

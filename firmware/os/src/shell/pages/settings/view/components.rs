@@ -7,6 +7,7 @@ use crate::shell::{
     theme::tokens::*,
 };
 use alloc::{format, string::String};
+use core::ops::RangeInclusive;
 use rs_lvgl_ui::{
     Align, FlexAlign, ItemAlign, Key, NativePart, Scale, ScrollDirection, ScrollbarMode, Size,
     Style, View,
@@ -72,8 +73,9 @@ pub(super) fn note(key: &'static str, value: impl Into<String>) -> View<AppMsg> 
 pub(super) fn level_slider(
     key: &'static str,
     label: &'static str,
-    min: i32,
-    value: u8,
+    range: RangeInclusive<i32>,
+    value: i32,
+    unit: &'static str,
     changed: fn(i32) -> AppMsg,
 ) -> View<AppMsg> {
     rs_lvgl_ui::column([])
@@ -95,10 +97,10 @@ pub(super) fn level_slider(
                 .align_items(ItemAlign::Center)
                 .align_content(FlexAlign::Center)
                 .child(text(label, font_24(), TEXT))
-                .child(text(format!("{value}%"), font_24(), MUTED)),
+                .child(text(format!("{value}{unit}"), font_24(), MUTED)),
         )
         .child(
-            rs_lvgl_ui::slider(min, 100, i32::from(value))
+            rs_lvgl_ui::slider(*range.start(), *range.end(), value)
                 .key(Key::Named("slider"))
                 .width(Size::Px(344))
                 .height(Size::Px(10))

@@ -13,8 +13,9 @@ pub(super) fn view(s: &Settings) -> View<AppMsg> {
         .child(level_slider(
             "brightness",
             "亮度",
-            10,
-            s.brightness,
+            10..=100,
+            i32::from(s.brightness),
+            "%",
             AppMsg::Brightness,
         ))
         .child(entry(

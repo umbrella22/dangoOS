@@ -27,7 +27,9 @@ pub async fn pump<'a>(class: &mut Sender<'a, Driver<'a>>) {
             // Wake the bounded standby service on either form of disconnect.
             if !class.dtr() || !CONNECTED.load(Ordering::Relaxed) {
                 CONNECTED.store(false, Ordering::Relaxed);
-                crate::services::power::coordinator::wake();
+                crate::services::power::coordinator::wake_for(
+                    crate::services::power::standby::WakeReason::Disconnect,
+                );
                 break;
             }
 

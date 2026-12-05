@@ -1,12 +1,16 @@
 //! BR/EDR audio service. A native worker owns blocking Bluedroid lifecycle calls;
 //! this task keeps pumping HCI until every host thread has acknowledged stop.
 use crate::services::radio::lifecycle::{BluetoothAction, HostOperation};
-use crate::services::radio::BluetoothState;
+use crate::services::radio::{
+    trace::{self, Stage},
+    BluetoothState,
+};
 use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 use core::{
     cell::RefCell,
     sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering},
 };
+use embassy_futures::select::{select, select3, Either};
 use embassy_sync::{
     blocking_mutex::{raw::CriticalSectionRawMutex, Mutex},
     channel::Channel,
@@ -50,9 +54,12 @@ static OP: AtomicU8 = AtomicU8::new(0);
 static HOST_DONE: AtomicBool = AtomicBool::new(false);
 static HOST_RESULT: AtomicI32 = AtomicI32::new(0);
 static HOST_PENDING: AtomicBool = AtomicBool::new(false);
+static PUMP_WORK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static HOST_WORK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static VOLUME_PENDING: AtomicBool = AtomicBool::new(false);
 pub fn volume_changed() {
     VOLUME_PENDING.store(true, Ordering::Release);
+    HOST_WORK.signal(());
 }
 pub fn state() -> BluetoothState {
     match STATE.load(Ordering::Acquire) {
@@ -65,10 +72,17 @@ pub fn state() -> BluetoothState {
     }
 }
 pub fn status() -> String {
+    let last = trace::previous();
+    let (pcm, queued) = crate::services::audio::task::bluetooth_progress();
     // Static profile/name information is returned by bt-on. Keep this record
     // short enough for full counters and the caller's internal_free field.
     format!(
-        "@bt-recovery desired={} completed={} native_pending={}\n@ok bt-status state={} connections={} hci_rx={} hci_tx={} auth={}",
+        "@bt-last-boot session={} connected={} streaming={} packet={} queued={} playing={} underrun={} stopped={}\n@bt-pcm packets={} accepted_frames={} rejected={} queued={} starts={} underruns={}\n@bt-recovery desired={} completed={} native_pending={}\n@ok bt-status state={} connections={} hci_rx={} hci_tx={} auth={}",
+        last.has(Stage::Session) as u8, last.has(Stage::Connected) as u8,
+        last.has(Stage::Streaming) as u8, last.has(Stage::Packet) as u8,
+        last.has(Stage::Queued) as u8, last.has(Stage::Playing) as u8,
+        last.has(Stage::Underrun) as u8, last.has(Stage::Stopped) as u8,
+        pcm.packets, pcm.accepted_frames, pcm.rejected_packets, queued, pcm.starts, pcm.underruns,
         DESIRED.load(Ordering::Acquire) as u8,
         RECOVERIES.load(Ordering::Relaxed),
         HOST_PENDING.load(Ordering::Acquire) as u8,
@@ -118,6 +132,7 @@ pub async fn execute(action: BluetoothAction) -> String {
     DESIRED.store(action != BluetoothAction::Off, Ordering::Release);
     DONE.reset();
     REQUEST.send(action).await;
+    PUMP_WORK.signal(());
     DONE.wait().await
 }
 // Blocking lifecycle calls run on their own preemptible thread. HCI keeps
@@ -125,6 +140,7 @@ pub async fn execute(action: BluetoothAction) -> String {
 #[embassy_executor::task]
 pub async fn host_task() {
     loop {
+        HOST_WORK.wait().await;
         let op = OP.swap(0, Ordering::AcqRel);
         if op != 0 {
             let result = unsafe {
@@ -139,6 +155,7 @@ pub async fn host_task() {
             };
             HOST_RESULT.store(result, Ordering::Release);
             HOST_DONE.store(true, Ordering::Release);
+            PUMP_WORK.signal(());
         }
         if VOLUME_PENDING.swap(false, Ordering::AcqRel) && state().enabled() {
             unsafe {
@@ -147,13 +164,13 @@ pub async fn host_task() {
                 ));
             }
         }
-        Timer::after_millis(1).await;
     }
 }
 fn host_op(op: u8) {
     assert!(!HOST_PENDING.swap(true, Ordering::AcqRel));
     HOST_DONE.store(false, Ordering::Release);
     OP.store(op, Ordering::Release);
+    HOST_WORK.signal(());
 }
 fn startup_reply(request: Option<BluetoothAction>, reply: String) {
     if request.is_some() {
@@ -167,7 +184,6 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
     if !crate::services::power::battery_task::wait_boot().await {
         return;
     }
-    crate::platform::drivers::radio::classic::init_adapters();
     READY.store(true, Ordering::Release);
     let mut next = None;
     let mut retry_start = false;
@@ -177,20 +193,18 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
         // and controller teardown. No other request can interleave its halves.
         let startup_request = if let Some(action) = next.take() {
             Some(action)
-        } else {
-            loop {
-                if let Ok(action) = REQUEST.try_receive() {
-                    break Some(action);
-                }
-                if retry_start && DESIRED.load(Ordering::Acquire) {
-                    if retry.due(Instant::now().as_millis()) {
-                        break None;
-                    }
-                    Timer::after_millis(50).await;
-                } else {
-                    break Some(REQUEST.receive().await);
-                }
+        } else if retry_start && DESIRED.load(Ordering::Acquire) {
+            match select(
+                REQUEST.receive(),
+                Timer::at(Instant::from_millis(retry.deadline_ms())),
+            )
+            .await
+            {
+                Either::First(action) => Some(action),
+                Either::Second(()) => None,
             }
+        } else {
+            Some(REQUEST.receive().await)
         };
         let action = startup_request.unwrap_or(BluetoothAction::On);
         if action == BluetoothAction::Off {
@@ -221,7 +235,11 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
             );
             continue;
         }
-        if let Err(error) = crate::platform::runtime::executors::bluetooth::start() {
+        // Reserve the two resident workers together, before the controller's
+        // session allocations. Their stacks stay live after Bluetooth is off.
+        if let Err(error) = crate::platform::runtime::executors::bluetooth::start()
+            .and_then(|()| crate::platform::drivers::radio::classic::init_adapters())
+        {
             retry.failed(Instant::now().as_millis());
             STATE.store(5, Ordering::Release);
             startup_reply(
@@ -247,6 +265,7 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
 
         HCI.lock(|q| q.borrow_mut().clear());
         TRANSPORT_ERROR.store(false, Ordering::Release);
+        trace::start();
         let mut controller =
             match crate::platform::drivers::radio::classic::controller(device.reborrow()) {
                 Ok(c) => c,
@@ -275,14 +294,15 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
         let mut stop_request = None;
         let mut teardown_reply = None;
         let mut fault = None;
-        let mut buffer = alloc::vec![0; 1030];
 
         loop {
+            let mut traffic = false;
             for _ in 0..16 {
                 let packet = HCI.lock(|q| q.borrow_mut().pop_front());
                 let Some(packet) = packet else {
                     break;
                 };
+                traffic = true;
                 match controller.write(&packet) {
                     Ok(n) if n == packet.len() => {
                         TX.fetch_add(1, Ordering::Relaxed);
@@ -296,22 +316,24 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
                 }
             }
             for _ in 0..32 {
-                match controller.next(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        RX.fetch_add(1, Ordering::Relaxed);
-
-                        if unsafe {
-                            esp_bluedroid::mosaico_classic_receive(buffer.as_mut_ptr(), n as u16)
-                        } != 0
-                        {
-                            fault = Some("HCI receive rejected");
-                        }
-                    }
-                    Err(_) => {
-                        fault = Some("HCI receive");
-                        break;
-                    }
+                let Some(mut packet) = controller.take_packet() else {
+                    break;
+                };
+                if packet.is_empty() {
+                    break;
+                }
+                traffic = true;
+                if packet.len() > 1030 {
+                    fault = Some("HCI receive");
+                    break;
+                }
+                RX.fetch_add(1, Ordering::Relaxed);
+                // The Classic H4 receiver consumes these bytes synchronously.
+                if unsafe {
+                    esp_bluedroid::mosaico_classic_receive(packet.as_mut_ptr(), packet.len() as u16)
+                } != 0
+                {
+                    fault = Some("HCI receive rejected");
                 }
             }
             if HOST_DONE.swap(false, Ordering::AcqRel) {
@@ -454,11 +476,28 @@ pub async fn task(mut device: esp_hal::peripherals::BT<'static>) {
                     stopping = true;
                 }
             }
-            Timer::after_millis(1).await;
+            if traffic {
+                // Bound busy bursts so the controller, USB and audio keep their service time.
+                Timer::after_millis(1).await;
+            } else {
+                let deadline = if !starting && !stopping && fault.is_some() {
+                    Some(retry.deadline_ms())
+                } else {
+                    host_operation.as_ref().and_then(HostOperation::deadline_ms)
+                };
+                let timeout = async {
+                    match deadline {
+                        Some(ms) => Timer::at(Instant::from_millis(ms)).await,
+                        None => core::future::pending().await,
+                    }
+                };
+                select3(controller.wait_for_packet(), PUMP_WORK.wait(), timeout).await;
+            }
         }
         // Controller teardown is reached only after host deinit succeeded.
         crate::services::audio::task::release_bluetooth_pcm();
         drop(controller);
+        trace::record(Stage::Stopped);
         drop(lifecycle);
         HCI.lock(|q| q.borrow_mut().clear());
         if DESIRED.load(Ordering::Acquire) && next.is_none() {
@@ -483,6 +522,7 @@ unsafe extern "C" fn mosaico_bt_hci_send(data: *mut u8, len: u16) {
                 q.push_back(bytes.to_vec());
             }
         });
+        PUMP_WORK.signal(());
     }
 }
 #[unsafe(no_mangle)]
@@ -499,12 +539,16 @@ extern "C" fn mosaico_bt_event(kind: u32, a: u32, b: u32) {
             }
             2 => {
                 STATE.store(3, Ordering::Release);
+                trace::record(Stage::Connected);
                 CONNECTIONS.fetch_add(1, Ordering::Relaxed);
             }
             _ => (),
         },
         2 => {
             let active = a == 1;
+            if active {
+                trace::record(Stage::Streaming);
+            }
             STATE.store(if active { 4 } else { 3 }, Ordering::Release);
             crate::services::audio::task::bluetooth_active(active);
         }
@@ -518,6 +562,9 @@ extern "C" fn mosaico_bt_event(kind: u32, a: u32, b: u32) {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mosaico_bt_pcm(data: *const u8, len: u32) {
+    if data.is_null() || len == 0 {
+        return;
+    }
     unsafe {
         crate::services::audio::task::bluetooth_pcm(core::slice::from_raw_parts(
             data,

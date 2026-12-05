@@ -5,13 +5,13 @@ Base: `esp-rs/esp-hal@33f9b0f7c36ac47edbd015808b5399090fc1f9b6`,
 Dependencies keep the same HAL revision. The allocator algorithms, pool layout,
 allocation order and C allocation ABI retain their upstream implementations.
 
-`RegionStats` exposes optional TLSF largest-free-payload and block counts via
-the existing `rlsf::Tlsf::iter_blocks` API. Sampling holds the existing allocator
-lock and costs O(number of blocks); allocation and deallocation gain no walks,
-hooks or tracking allocations. The linked-list backend reports these fields as
-unavailable. Historical minimum free bytes are not collected.
-TLSF snapshots calculate used/free bytes and block metrics in one walk per
-region; `HeapStats` reuses that result instead of requesting it a second time.
+TLSF maintains physical free bytes and a free-block count in its size lists.
+This wrapper records the initial physical capacity and live allocation count.
+Free payload totals subtract one used-block header per free block. Ordinary
+free/used queries therefore read counters in constant time per region. Detailed
+snapshots visit only free blocks in the highest occupied size class to obtain
+the exact largest payload. The linked-list backend reports the additional
+fields as unavailable. Historical minimum free bytes are not collected.
 
 The largest payload describes a physical free block at alignment 1. TLSF size
 classes and larger alignment can reduce a successful request's size. An actual

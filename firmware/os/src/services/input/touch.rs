@@ -97,20 +97,21 @@ pub async fn input_task(mut gpio6: Input<'static>, mut touch: Cst9220) {
         // 边沿或回退定时器，任一先到都读取一次报告。`wait_for_falling_edge`
         // 的 future 被取消后不再监听；下一次循环会重新监听，期间的遗漏由
         // 5 ms 回退覆盖。
-        match select(
+        let wake = match select(
             gpio6.wait_for_falling_edge(),
             Timer::after(FALLBACK_POLL_PERIOD),
         )
         .await
         {
-            Either::First(()) | Either::Second(()) => {}
-        }
+            Either::First(()) => crate::services::power::standby::WakeReason::TouchIrq,
+            Either::Second(()) => crate::services::power::standby::WakeReason::TouchPoll,
+        };
 
         let report = touch.poll().await;
         match report {
             Ok(Some(TouchState::Down { x, y })) => {
                 let at_us = now_us();
-                crate::services::power::coordinator::wake();
+                crate::services::power::coordinator::wake_for(wake);
                 pressed = true;
                 last_x = x;
                 last_y = y;

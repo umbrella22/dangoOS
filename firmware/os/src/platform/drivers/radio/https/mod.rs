@@ -1,6 +1,6 @@
 //! HTTPS transport; update policy, staging and activation remain in the task.
 use crate::formats::http::{connect_request, HttpProxy, Response, TunnelHead, Url};
-use alloc::{format, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, format, sync::Arc, vec, vec::Vec};
 use core::cell::Cell;
 use embassy_net::{tcp::TcpSocket, Stack};
 use embassy_time::{with_timeout, Duration, Instant};
@@ -15,6 +15,8 @@ use rustls::{
 
 static TIME: critical_section::Mutex<Cell<Option<(u64, u64)>>> =
     critical_section::Mutex::new(Cell::new(None));
+const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const UPDATE_HEAD_TIMEOUT: Duration = Duration::from_secs(45);
 #[derive(Debug)]
 struct Clock;
 impl TimeProvider for Clock {
@@ -106,7 +108,9 @@ pub async fn sync_clock(stack: Stack<'_>) -> Result<(), &'static str> {
 
 pub(crate) struct Tls<'a> {
     socket: TcpSocket<'a>,
-    engine: Option<Engine>,
+    // Each TLS step moves ownership across executors. Keep the record engine
+    // at one address so the services stack carries only its pointer.
+    engine: Option<Box<Engine>>,
     handshake_started: Option<Instant>,
 }
 mod engine;
@@ -166,7 +170,7 @@ impl<'a> Tls<'a> {
             };
             let connection = UnbufferedClientConnection::new(Arc::clone(&config), name)
                 .map_err(|_| "TLS configuration")?;
-            Ok::<_, &'static str>((Engine::new(connection, request), config))
+            Ok::<_, &'static str>((Box::new(Engine::new(connection, request)), config))
         })
         .await?;
         if let Some(turn) = turn.filter(|_| !reused) {
@@ -370,7 +374,7 @@ pub(crate) async fn connect<'a>(
         (*addresses.first().ok_or("no IPv4 address")?, url.port)
     };
     let mut socket = TcpSocket::new(stack, rx, tx);
-    socket.set_timeout(Some(Duration::from_secs(15)));
+    socket.set_timeout(Some(TCP_IDLE_TIMEOUT));
     with_timeout(Duration::from_secs(15), socket.connect((address, port)))
         .await
         .map_err(|_| {
@@ -424,7 +428,7 @@ pub async fn get(
     for _ in 0..6 {
         let mut rx = vec![0; 4096];
         let mut tx = vec![0; 2048];
-        let tls = connect(
+        let mut tls = connect(
             stack,
             &url,
             proxy,
@@ -434,10 +438,14 @@ pub async fn get(
             None,
         )
         .await?;
+        // The first read also drives certificate verification. During A2DP this
+        // can exceed the ordinary socket idle timeout before we send the GET.
+        tls.set_idle_timeout(UPDATE_HEAD_TIMEOUT);
         let mut response = Response::new(tls);
-        let head = with_timeout(Duration::from_secs(45), response.head())
+        let head = with_timeout(UPDATE_HEAD_TIMEOUT, response.head())
             .await
             .map_err(|_| "HTTPS header timeout")??;
+        response.reader_mut().set_idle_timeout(TCP_IDLE_TIMEOUT);
         if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
             url = url.redirect(head.location.as_deref().ok_or("missing HTTPS redirect")?)?;
             continue;

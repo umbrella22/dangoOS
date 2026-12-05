@@ -1,4 +1,5 @@
 //! Durable device preferences and atomic save protocol.
+use crate::services::audio::volume::OutputCeiling;
 use alloc::vec::Vec;
 /// User preferences persisted by the settings service on the data volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub struct Settings {
     pub jpeg_quality: u8,
     pub audio_volume: u8,
     pub audio_muted: bool,
+    pub audio_output_ceiling: OutputCeiling,
     pub auto_update_check: bool,
     pub update_proxy_enabled: bool,
     pub update_proxy: Option<crate::services::update::HttpProxy>,
@@ -32,6 +34,7 @@ impl Settings {
             jpeg_quality: 85,
             audio_volume: 50,
             audio_muted: false,
+            audio_output_ceiling: OutputCeiling::DEFAULT,
             auto_update_check: true,
             update_proxy_enabled: false,
             update_proxy: None,
@@ -52,6 +55,7 @@ impl Default for Settings {
 pub const PATH: &str = "/data/settings/device.json";
 pub fn encode(settings: Settings) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({"schema":1,"audio_volume":settings.audio_volume,"audio_muted":settings.audio_muted,"brightness":settings.brightness,"lights":settings.lights,"haptics":settings.haptics,"camera_mirror":settings.camera_mirror,"jpeg_quality":settings.jpeg_quality,"auto_update_check":settings.auto_update_check,
+        "audio_output_ceiling_db":settings.audio_output_ceiling.db(),
         "update_proxy_enabled":settings.update_proxy_enabled,
         "update_proxy":settings.update_proxy.map(crate::services::update::HttpProxy::address)})).expect("preference scalars")
 }
@@ -97,6 +101,13 @@ pub fn decode(bytes: &[u8]) -> Result<Settings, &'static str> {
         audio_muted: match v.get("audio_muted") {
             None => false,
             Some(value) => value.as_bool().ok_or("preferences audio mute")?,
+        },
+        audio_output_ceiling: match v.get("audio_output_ceiling_db") {
+            None => OutputCeiling::DEFAULT,
+            Some(value) => value
+                .as_i64()
+                .and_then(OutputCeiling::from_db)
+                .ok_or("preferences audio output ceiling")?,
         },
         auto_update_check: match v.get("auto_update_check") {
             None => true,
@@ -191,6 +202,7 @@ mod tests {
         s.jpeg_quality = 95;
         s.audio_volume = 27;
         s.audio_muted = true;
+        s.audio_output_ceiling = OutputCeiling::from_db(-6).unwrap();
         s.update_proxy =
             Some(crate::services::update::HttpProxy::parse("10.26.104.1:7777").unwrap());
         s.update_proxy_enabled = true;
@@ -222,6 +234,7 @@ mod tests {
             "update_proxy",
             "audio_volume",
             "audio_muted",
+            "audio_output_ceiling_db",
         ] {
             v.as_object_mut().unwrap().remove(key);
         }
@@ -265,5 +278,26 @@ mod tests {
         let mut v = serde_json::from_slice::<serde_json::Value>(&encode(Settings::new())).unwrap();
         v["audio_muted"] = serde_json::json!(1);
         assert!(decode(&serde_json::to_vec(&v).unwrap()).is_err());
+    }
+
+    #[test]
+    fn audio_ceiling_migrates_independently_and_validates_signed_db() {
+        let mut settings = Settings::new();
+        settings.audio_muted = true;
+        settings.audio_volume = 78;
+        let mut v: serde_json::Value = serde_json::from_slice(&encode(settings)).unwrap();
+        v.as_object_mut().unwrap().remove("audio_output_ceiling_db");
+        assert_eq!(decode(&serde_json::to_vec(&v).unwrap()), Ok(settings));
+        for bad in [
+            serde_json::json!(-61),
+            serde_json::json!(1),
+            serde_json::json!(65536),
+            serde_json::json!(-1.5),
+            serde_json::json!("-6"),
+            serde_json::Value::Null,
+        ] {
+            v["audio_output_ceiling_db"] = bad;
+            assert!(decode(&serde_json::to_vec(&v).unwrap()).is_err());
+        }
     }
 }

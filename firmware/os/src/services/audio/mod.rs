@@ -58,6 +58,7 @@ pub struct Snapshot {
     pub rate: u32,
     pub volume: u8,
     pub muted: bool,
+    pub output_ceiling: volume::OutputCeiling,
     pub tx_frames: u32,
     pub rx_frames: u32,
     pub underruns: u32,
@@ -72,6 +73,7 @@ impl Snapshot {
             rate: 0,
             volume: 50,
             muted: false,
+            output_ceiling: volume::OutputCeiling::DEFAULT,
             tx_frames: 0,
             rx_frames: 0,
             underruns: 0,
@@ -161,6 +163,17 @@ pub const fn bluetooth_prefill_frames(format: Format) -> usize {
     format.rate as usize * 400 / 1000
 }
 
+/// Counters for one native host session, retained after bt-off for inspection.
+#[cfg(any(target_os = "none", test))]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct BluetoothProgress {
+    pub packets: u32,
+    pub accepted_frames: u32,
+    pub rejected_packets: u32,
+    pub starts: u32,
+    pub underruns: u32,
+}
+
 #[cfg(any(target_os = "none", test))]
 struct Bluetooth {
     epoch: u32,
@@ -168,6 +181,7 @@ struct Bluetooth {
     active: bool,
     queue: Option<PcmQueue>,
     drops: u32,
+    progress: BluetoothProgress,
 }
 
 #[cfg(any(target_os = "none", test))]
@@ -179,6 +193,13 @@ impl Bluetooth {
             active: false,
             queue: None,
             drops: 0,
+            progress: BluetoothProgress {
+                packets: 0,
+                accepted_frames: 0,
+                rejected_packets: 0,
+                starts: 0,
+                underruns: 0,
+            },
         }
     }
 
@@ -199,14 +220,31 @@ impl Bluetooth {
         self.active = active;
     }
 
-    fn push(&mut self, pcm: &[u8]) {
+    fn install_queue(&mut self, queue: PcmQueue) {
+        self.progress = BluetoothProgress::default();
+        self.queue = Some(queue);
+    }
+
+    /// Report only the transition across the startup watermark.
+    fn push(&mut self, pcm: &[u8]) -> bool {
+        if pcm.is_empty() {
+            return false;
+        }
+        self.progress.packets = self.progress.packets.saturating_add(1);
         if self.active {
             if let (Some(format), Some(queue)) = (self.format, &mut self.queue) {
-                if queue.push(pcm, format.channels).is_err() {
-                    self.drops = self.drops.saturating_add(1);
+                let before = queue.len();
+                if let Ok(frames) = queue.push(pcm, format.channels) {
+                    self.progress.accepted_frames =
+                        self.progress.accepted_frames.saturating_add(frames as u32);
+                    let needed = bluetooth_prefill_frames(format);
+                    return before < needed && queue.len() >= needed;
                 }
+                self.drops = self.drops.saturating_add(1);
             }
         }
+        self.progress.rejected_packets = self.progress.rejected_packets.saturating_add(1);
+        false
     }
 
     /// Called once native callbacks have stopped. Drop the allocation outside the mutex.
@@ -304,6 +342,34 @@ mod tests {
             assert!(bt.format.is_none() && bt.queue.is_none());
         }
     }
+    #[test]
+    fn pcm_progress_distinguishes_early_rejected_and_queued_audio_across_sessions() {
+        let mut bt = Bluetooth::new();
+        let format = Format::new(48_000, 2).unwrap();
+        let threshold = bluetooth_prefill_frames(format);
+        bt.install_queue(PcmQueue::new(threshold));
+        assert!(!bt.push(&[]));
+        assert!(!bt.push(&[0; 4]));
+        bt.set_active(true);
+        assert!(!bt.push(&[0; 4]));
+        bt.set_format(format.rate, format.channels);
+        assert!(!bt.push(&[0; 3]));
+        assert!(!bt.push(&[0; 4]));
+        assert!(bt.push(&vec![0; (threshold - 1) * 4]));
+        assert!(!bt.push(&[0; 4]));
+        assert_eq!(bt.progress.packets, 6);
+        assert_eq!(bt.progress.rejected_packets, 4);
+        assert_eq!(bt.drops, 2);
+        assert_eq!(bt.progress.accepted_frames, threshold as u32);
+        drop(bt.release_queue());
+        assert_eq!(bt.progress.packets, 6);
+        bt.install_queue(PcmQueue::new(4));
+        assert_eq!(bt.progress.packets, 0);
+        assert_eq!(bt.progress.accepted_frames, 0);
+        assert_eq!((bt.progress.starts, bt.progress.underruns), (0, 0));
+        assert_eq!(bt.drops, 2); // existing audio-status overrun lifetime
+    }
+
     #[test]
     fn bluetooth_buffer_survives_300ms_delivery_gaps_and_bursts() {
         fn enqueue(q: &mut PcmQueue, mut frames: usize) {

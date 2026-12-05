@@ -8,6 +8,9 @@ use rs_lvgl_ui::{QueueOverflow, QueuePolicy};
 pub fn native_queue_policy() -> QueuePolicy<AppMsg> {
     QueuePolicy::new(QueueOverflow::DropOldest).coalesce(|old, new| match (old, new) {
         (AppMsg::AudioVolume(_), AppMsg::AudioVolume(value)) => Some(AppMsg::AudioVolume(*value)),
+        (AppMsg::AudioOutputCeiling(_), AppMsg::AudioOutputCeiling(db)) => {
+            Some(AppMsg::AudioOutputCeiling(*db))
+        }
         (AppMsg::Brightness(_), AppMsg::Brightness(value)) => Some(AppMsg::Brightness(*value)),
         _ => None,
     })

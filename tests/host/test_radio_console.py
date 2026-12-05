@@ -22,6 +22,13 @@ class RadioConsoleTest(unittest.TestCase):
             self.api.main()
         return out.getvalue()
 
+    def test_bluetooth_progress_is_visible_without_echo(self):
+        FakeSerial.replies = [b"@bt-last-boot session=1 packet=1\n@bt-pcm packets=1 accepted_frames=128\n@ok bt-status state=streaming\n"]
+        output = self.cli("bt-status")
+        self.assertIn("@bt-last-boot session=1 packet=1", output)
+        self.assertIn("@bt-pcm packets=1 accepted_frames=128", output)
+        self.assertIn("@ok bt-status state=streaming", output)
+
     def test_password_is_prompted_locally_and_command_preserves_ssid_spaces(self):
         FakeSerial.replies = [b"@ok wifi-connect ip=192.0.2.1/24\n"]
         with patch.object(self.api.getpass, "getpass", return_value="my password") as prompt:

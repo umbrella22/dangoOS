@@ -164,6 +164,7 @@ fn panic(info: &PanicInfo) -> ! {
 /// Log the previous panic, if any, and the reset reason. Call after the
 /// logger is installed.
 pub fn report_last_boot() {
+    crate::services::radio::trace::boot();
     let reason = esp_hal::system::reset_reason();
     // SAFETY: called once at boot, before any other task runs.
     let rec = unsafe { &mut *addr_of_mut!(RECORD) };

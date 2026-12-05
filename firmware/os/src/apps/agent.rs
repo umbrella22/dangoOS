@@ -29,7 +29,7 @@ fn status() -> String {
     let battery = (hardware.valid & 32 != 0).then_some(hardware.soc);
     let voltage = (hardware.valid & 32 != 0).then_some(hardware.voltage_mv);
     serde_json::json!({"ok":true,"volume_percent":audio.volume,"muted":audio.muted,
-        "speaker_output_ceiling_db":crate::services::audio::volume::OUTPUT_CEILING_DB,
+        "speaker_output_ceiling_db":audio.output_ceiling.db(),
         "brightness_percent":crate::services::display::plane::brightness(),
         "battery_percent":battery,"battery_mv":voltage})
     .to_string()

@@ -15,8 +15,14 @@ pub struct Network {
 pub struct Station<'d>(WifiController<'d>);
 impl<'d> Station<'d> {
     pub fn new(device: WIFI<'d>) -> Result<Self, String> {
-        let mut controller = WifiController::new(device, ControllerConfig::default())
-            .map_err(|e| format!("Wi-Fi init {e:?}"))?;
+        // Keep one DMA buffer per frame in the station's receive Block Ack
+        // window. Each extra buffer would reserve about 1.6 KiB of internal RAM.
+        const RX_BA_WINDOW: u8 = 6;
+        let config = ControllerConfig::default()
+            .with_rx_ba_win(RX_BA_WINDOW)
+            .with_static_rx_buf_num(RX_BA_WINDOW);
+        let mut controller =
+            WifiController::new(device, config).map_err(|e| format!("Wi-Fi init {e:?}"))?;
         // S31 retention callbacks are incomplete in the pinned upstream.
         // Keep modem sleep disabled until that path has its own acceptance.
         controller

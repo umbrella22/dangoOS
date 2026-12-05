@@ -109,7 +109,7 @@ rustls-rustcrypto = { git = "https://github.com/RustCrypto/rustls-rustcrypto", r
 # The icon asset generator reads the original LVGL glyphs on the host.
 rs_lvgl_ui = { workspace = true, features = ["font-montserrat-48"] }
 lua-engine = { path = "../runtime/lua-engine" }
-rlsf = { version = "0.2", features = ["unstable"] }
+rlsf = { version = "0.2", features = ["unstable", "free-list-stats"] }
 # Exercise the firmware runner with real DHCP and a manually advanced clock.
 embassy-net = { version = "0.8", default-features = false, features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }
 embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-8"] }

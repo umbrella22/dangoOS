@@ -55,6 +55,12 @@
       "upstream_sha256": "c782611ebfadb1df42bc655e3827c9ff60edaaab24bf6451322f176a941cecc8",
       "local_sha256": "89188c5b1a0acde04ce173c7e3012b2128cf563ffa323e49bece97cb57621ffd",
       "reason": "Skip BTU protocol teardown when its worker/queue allocation failed before core initialization; keep repeated cleanup safe for automatic recovery."
+    },
+    {
+      "path": "host/bluedroid/hci/hci_layer.c",
+      "upstream_sha256": "3ea02f5a7886ccd68475a7db723eeb102790d7f8fef425ea2db114f17eb29137",
+      "local_sha256": "21c2b0681ff49b158f204182e2d58f35258c33542a04cbd7e52eb8ed7c9c786f",
+      "reason": "Allow the S31 port to size the native HCI host stack for Classic pairing and streaming."
     }
   ]
 }

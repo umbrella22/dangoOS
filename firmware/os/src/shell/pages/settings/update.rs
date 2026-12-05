@@ -44,6 +44,12 @@ pub(crate) fn update(
             }
         }
         AppMsg::AudioVolume(value) => hub.settings.audio_volume = value.clamp(0, 100) as u8,
+        AppMsg::AudioOutputCeiling(db) => {
+            if let Some(ceiling) = crate::services::audio::volume::OutputCeiling::from_db(db.into())
+            {
+                hub.settings.audio_output_ceiling = ceiling;
+            }
+        }
         AppMsg::AudioMute(on) => hub.settings.audio_muted = on,
         AppMsg::CameraMirror(on) => hub.settings.camera_mirror = on,
         AppMsg::JpegQuality(quality) => {

@@ -2,6 +2,7 @@
 //! Register sequences derived from Espressif esp_codec_dev's ES8311 driver
 //! (Apache-2.0), and the Mosaico v1.2 BSP (no DAC reference, active-high PA).
 use crate::platform::buses::shared_i2c;
+use crate::services::audio::volume::OutputCeiling;
 use embassy_time::Timer;
 use esp_hal::gpio::{Level, Output, OutputConfig};
 
@@ -53,7 +54,7 @@ impl Codec {
         }
         Ok(())
     }
-    pub async fn start(&mut self, rate: u32, volume: u8, muted: bool) -> Result<(), &'static str> {
+    pub async fn start(&mut self, rate: u32) -> Result<(), &'static str> {
         self.pa.set_low();
         if !matches!(rate, 16_000 | 24_000 | 32_000 | 44_100 | 48_000) {
             return Err("ES8311 sample rate");
@@ -109,21 +110,28 @@ impl Codec {
             (0x16, 0x03),
         ])
         .await?;
-        self.volume(volume).await?;
-        self.mute(muted).await?;
         // Readback catches an ACKing bus/device that did not accept the format.
         if Self::read(0x09).await? & 0x1f != 0x0c || Self::read(0x0a).await? & 0x1f != 0x0c {
             return Err("ES8311 format readback");
         }
         Ok(())
     }
-    pub async fn volume(&mut self, percent: u8) -> Result<(), &'static str> {
-        // Every source, at startup and live changes, crosses this last output
-        // boundary. Logical 0% is also digitally muted by the audio service.
-        let register = crate::services::audio::volume::dac_register(percent)?;
-        Self::write(0x32, register).await
+    pub async fn output(
+        &mut self,
+        percent: u8,
+        ceiling: OutputCeiling,
+        muted: bool,
+    ) -> Result<(), &'static str> {
+        let register = ceiling.dac_register(percent)?;
+        if muted || percent == 0 {
+            self.mute(true).await?;
+            Self::write(0x32, register).await
+        } else {
+            Self::write(0x32, register).await?;
+            self.mute(false).await
+        }
     }
-    pub async fn mute(&mut self, muted: bool) -> Result<(), &'static str> {
+    async fn mute(&mut self, muted: bool) -> Result<(), &'static str> {
         let value = Self::read(0x31).await? & 0x9f;
         Self::write(0x31, value | if muted { 0x60 } else { 0 }).await
     }

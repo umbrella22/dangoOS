@@ -21,6 +21,7 @@ pub enum AppMsg {
     /// Settings: panel brightness, percent.
     Brightness(i32),
     AudioVolume(i32),
+    AudioOutputCeiling(i32),
     AudioMute(bool),
     /// Settings: interaction-board lights.
     Lights(bool),

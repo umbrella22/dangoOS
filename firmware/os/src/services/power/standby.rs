@@ -55,10 +55,44 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeReason {
+    TouchIrq,
+    TouchPoll,
+    Button,
+    ScreenOn,
+    Deadline,
+    Work,
+    Disconnect,
+    Shutdown,
+    RequestTimeout,
+    EntryFailed,
+}
+
+impl WakeReason {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TouchIrq => "touch-irq",
+            Self::TouchPoll => "touch-poll",
+            Self::Button => "button",
+            Self::ScreenOn => "screen-on",
+            Self::Deadline => "deadline",
+            Self::Work => "work",
+            Self::Disconnect => "disconnect",
+            Self::Shutdown => "shutdown",
+            Self::RequestTimeout => "request-timeout",
+            Self::EntryFailed => "entry-failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct Policy {
     state: State,
+    started_ms: u64,
     deadline_ms: u64,
-    wake_epoch: u32,
+    epoch: u32,
+    pub last_wake: Option<(WakeReason, u64)>,
 }
 
 impl Default for Policy {
@@ -70,52 +104,76 @@ impl Policy {
     pub const fn new() -> Self {
         Self {
             state: State::Active,
+            started_ms: 0,
             deadline_ms: 0,
-            wake_epoch: 0,
+            epoch: 0,
+            last_wake: None,
         }
     }
     pub fn state(&self) -> State {
         self.state
     }
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
     pub fn request(
         &mut self,
         seconds: u8,
         now_ms: u64,
-        wake_epoch: u32,
+        expected_epoch: u32,
     ) -> Result<(), &'static str> {
         if self.state != State::Active {
             return Err("display not active");
         }
+        if self.epoch != expected_epoch {
+            return Err("input or work arrived");
+        }
         if !(1..=MAX_SCREEN_OFF_SECONDS).contains(&seconds) {
             return Err("screen-off expects 1..60 seconds");
         }
+        self.started_ms = now_ms;
         self.deadline_ms = now_ms.saturating_add(u64::from(seconds) * 1000);
-        self.wake_epoch = wake_epoch;
+        self.last_wake = None;
         self.state = State::Entering;
         Ok(())
     }
-    /// Entry failure leaves hardware state uncertain: always attempt Sleep Out.
-    pub fn entered(&mut self, success: bool, now_ms: u64, wake_epoch: u32) {
-        if self.state != State::Entering {
-            return;
+
+    fn restore_from(&mut self, reason: WakeReason, now_ms: u64) {
+        if self.last_wake.is_none() {
+            // The lease expires at its deadline even if the UI polls late.
+            let (reason, at) = if now_ms >= self.deadline_ms {
+                (WakeReason::Deadline, self.deadline_ms)
+            } else {
+                (reason, now_ms)
+            };
+            self.last_wake = Some((reason, at.saturating_sub(self.started_ms)));
         }
-        self.state = if success {
-            State::ScreenOff
-        } else {
-            State::Restoring
-        };
-        self.poll(now_ms, wake_epoch);
+        self.state = State::Restoring;
     }
-    pub fn poll(&mut self, now_ms: u64, wake_epoch: u32) {
-        if matches!(self.state, State::Entering | State::ScreenOff)
-            && (now_ms >= self.deadline_ms || wake_epoch != self.wake_epoch)
-        {
-            self.state = State::Restoring;
+
+    pub fn wake(&mut self, reason: WakeReason, now_ms: u64) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if matches!(
+            self.state,
+            State::Entering | State::ScreenOff | State::Fault
+        ) {
+            self.restore_from(reason, now_ms);
         }
     }
-    pub fn wake(&mut self) {
-        if self.state != State::Active {
-            self.state = State::Restoring;
+
+    pub fn entered(&mut self, success: bool, now_ms: u64) {
+        if self.state == State::Entering {
+            if success {
+                self.state = State::ScreenOff;
+                self.poll(now_ms);
+            } else {
+                self.restore_from(WakeReason::EntryFailed, now_ms);
+            }
+        }
+    }
+    pub fn poll(&mut self, now_ms: u64) {
+        if matches!(self.state, State::Entering | State::ScreenOff) && now_ms >= self.deadline_ms {
+            self.restore_from(WakeReason::Deadline, now_ms);
         }
     }
     pub fn restored(&mut self, success: bool) {
@@ -127,53 +185,71 @@ impl Policy {
 mod tests {
     use super::*;
     #[test]
-    fn wake_during_entry_is_not_lost_by_a_successful_ack() {
-        let mut p = Policy::new();
-        p.request(30, 100, 7).unwrap();
-        p.entered(true, 400, 8);
-        assert_eq!(p.state(), State::Restoring);
-        p.restored(true);
-        assert_eq!(p.state(), State::Active);
+    fn first_wake_survives_entry_ack_later_input_and_restore() {
+        for reason in [
+            WakeReason::TouchIrq,
+            WakeReason::TouchPoll,
+            WakeReason::ScreenOn,
+            WakeReason::Button,
+        ] {
+            let mut p = Policy::new();
+            p.request(1, 100, 0).unwrap();
+            p.wake(reason, 1099);
+            p.wake(WakeReason::Work, 1100);
+            p.entered(true, 1101);
+            p.poll(2000);
+            assert_eq!(p.state(), State::Restoring);
+            p.restored(true);
+            p.wake(WakeReason::ScreenOn, 2001);
+            assert_eq!(p.last_wake, Some((reason, 999)));
+            p.request(1, 2002, p.epoch()).unwrap();
+            assert_eq!(p.last_wake, None);
+        }
     }
 
     #[test]
-    fn explicit_cancellation_survives_a_late_entry_ack() {
-        let mut p = Policy::new();
-        p.request(30, 0, 5).unwrap();
-        p.wake();
-        p.entered(true, 100, 5);
-        assert_eq!(p.state(), State::Restoring);
+    fn deadline_includes_entry_and_wins_ties_even_when_poll_is_late() {
+        for touch in [None, Some(1100), Some(1200)] {
+            let mut p = Policy::new();
+            p.request(1, 100, 0).unwrap();
+            p.entered(true, 200);
+            p.poll(1099);
+            assert_eq!(p.state(), State::ScreenOff);
+            if let Some(at) = touch {
+                p.wake(WakeReason::TouchIrq, at);
+            }
+            p.poll(1250);
+            assert_eq!(p.state(), State::Restoring);
+            assert_eq!(p.last_wake, Some((WakeReason::Deadline, 1000)));
+        }
     }
+
     #[test]
-    fn deadline_includes_entry_time_and_is_not_extended_by_polling() {
-        let mut p = Policy::new();
-        p.request(1, 100, 0).unwrap();
-        p.entered(true, 200, 0);
-        p.poll(1099, 0);
-        assert_eq!(p.state(), State::ScreenOff);
-        p.poll(1100, 0);
-        assert_eq!(p.state(), State::Restoring);
-    }
-    #[test]
-    fn failed_entry_and_restore_never_report_active_or_asleep() {
+    fn failed_entry_retries_restore_without_erasing_its_cause() {
         let mut p = Policy::new();
         p.request(5, 0, 0).unwrap();
-        p.entered(false, 200, 0);
+        assert!(p.request(5, 1, 0).is_err());
+        p.entered(false, 200);
         assert_eq!(p.state(), State::Restoring);
         p.restored(false);
         assert_eq!(p.state(), State::Fault);
-        assert!(p.request(5, 300, 0).is_err());
-        p.wake();
-        p.restored(true);
-        assert_eq!(p.state(), State::Active);
-    }
-    #[test]
-    fn no_reentry_and_explicit_wake_recover_a_fault() {
-        let mut p = Policy::new();
-        p.request(30, 0, u32::MAX).unwrap();
-        assert!(p.request(30, 1, u32::MAX).is_err());
-        p.entered(true, 100, 0);
+        p.wake(WakeReason::ScreenOn, 6000);
         assert_eq!(p.state(), State::Restoring);
+        p.restored(true);
+        assert_eq!(p.last_wake, Some((WakeReason::EntryFailed, 200)));
+    }
+
+    #[test]
+    fn pending_request_rejects_intervening_work_including_epoch_wrap() {
+        let mut p = Policy {
+            epoch: u32::MAX,
+            ..Policy::new()
+        };
+        p.wake(WakeReason::TouchPoll, 100);
+        assert!(p.request(5, 101, u32::MAX).is_err());
+        assert_eq!(p.state(), State::Active);
+        assert_eq!(p.last_wake, None);
+        p.request(5, 102, p.epoch()).unwrap();
     }
     #[test]
     fn screen_off_rejects_durations_outside_the_supported_range() {

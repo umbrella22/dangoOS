@@ -100,6 +100,19 @@ impl<'d> BleConnector<'d> {
         read_next(buf)
     }
 
+    /// Remove one complete H4 packet with its existing allocation.
+    #[instability::unstable]
+    pub fn take_packet(&mut self) -> Option<Box<[u8]>> {
+        take_next()
+    }
+
+    /// Wait until a complete packet is available to `next`. Cancelling this
+    /// wait leaves the packet queued for the next call.
+    #[instability::unstable]
+    pub async fn wait_for_packet(&self) {
+        HciPacketReadyEventFuture.await
+    }
+
     /// Read from HCI.
     #[instability::unstable]
     pub fn read(&mut self, mut buf: &mut [u8]) -> Result<usize, BleConnectorError> {

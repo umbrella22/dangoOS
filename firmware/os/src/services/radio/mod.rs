@@ -5,6 +5,8 @@ use core::fmt;
 
 pub mod known;
 pub mod lifecycle;
+#[cfg(any(target_os = "none", test))]
+pub(crate) mod trace;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WifiState {
@@ -241,6 +243,9 @@ impl Retry {
         let seconds = (1u64 << self.failures.min(5)).min(30);
         self.failures = self.failures.saturating_add(1);
         self.deadline_ms = now_ms.saturating_add(seconds * 1000);
+    }
+    pub fn deadline_ms(&self) -> u64 {
+        self.deadline_ms
     }
     pub fn due(&self, now_ms: u64) -> bool {
         now_ms >= self.deadline_ms

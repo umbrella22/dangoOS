@@ -42,7 +42,7 @@ esp-sync              = { version = "0.3.0", git = "https://github.com/esp-rs/es
 document-features     = "0.2"
 
 linked_list_allocator = { version = "0.10.5", default-features = false, features = ["const_mut_refs"] }
-rlsf = { version = "0.2", features = ["unstable"] }
+rlsf = { version = "0.2", features = ["unstable", "free-list-stats"] }
 
 [build-dependencies]
 esp-config             = { version = "0.8.0", git = "https://github.com/esp-rs/esp-hal", rev = "33f9b0f7c36ac47edbd015808b5399090fc1f9b6", features = ["build"] }

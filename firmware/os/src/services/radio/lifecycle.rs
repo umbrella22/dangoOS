@@ -34,6 +34,9 @@ impl HostOperation {
             replied: false,
         }
     }
+    pub fn deadline_ms(&self) -> Option<u64> {
+        (!self.replied).then(|| self.since_ms.saturating_add(HOST_OPERATION_TIMEOUT_MS))
+    }
     pub fn timeout(&mut self, now_ms: u64) -> bool {
         if !self.replied && now_ms.saturating_sub(self.since_ms) >= HOST_OPERATION_TIMEOUT_MS {
             self.replied = true;
@@ -96,8 +99,10 @@ mod tests {
     #[test]
     fn host_deadline_replies_once_and_late_completion_cannot_reply_again() {
         let mut op = HostOperation::new(1000);
+        assert_eq!(op.deadline_ms(), Some(61_000));
         assert!(!op.timeout(60_999));
         assert!(op.timeout(61_000));
+        assert_eq!(op.deadline_ms(), None);
         assert!(!op.timeout(90_000));
         assert!(!op.complete());
         let mut next = HostOperation::new(90_000);

@@ -11,13 +11,13 @@ use esp_rtos::CurrentThreadHandle;
 const SERVICES_PRIORITY: usize = 0;
 const NETWORK_PRIORITY: usize = 1;
 
-// Storage/encoding retain their own 16 KiB stack. The lazy Bluetooth lifecycle
-// worker is separate, so a vendor wait cannot prevent filesystem progress.
+// Storage, JPEG encoding and TLS share this stack. A board release check
+// used about 15 KiB with the record engine boxed.
 #[cfg(not(feature = "embedscope"))]
-pub const STACK_BYTES: usize = 16 * 1024;
+pub const STACK_BYTES: usize = 20 * 1024;
 // The optional second CDC adds framing and USB calls to this same thread.
 // Physical startup testing exceeded the original 16 KiB stack during mount.
-// Reserve 16 KiB more Internal heap; the main/IRQ and Core1 budgets are separate.
+// The main/IRQ and Core1 stacks have separate budgets.
 #[cfg(feature = "embedscope")]
 pub const STACK_BYTES: usize = 32 * 1024;
 static READY: Signal<CriticalSectionRawMutex, SendSpawner> = Signal::new();

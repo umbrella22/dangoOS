@@ -180,6 +180,10 @@ impl<R: Read> Response<R> {
             finished: false,
         }
     }
+    /// Change transport settings without discarding prefetched response bytes.
+    pub(crate) fn reader_mut(&mut self) -> &mut R {
+        &mut self.reader
+    }
     async fn byte(&mut self) -> Result<Option<u8>, &'static str> {
         if self.position == self.used {
             self.used = self

@@ -181,3 +181,11 @@
 +        return;
 +    }
 +    btu_task_initialized = false;
+--- a/host/bluedroid/hci/hci_layer.c
++++ b/host/bluedroid/hci/hci_layer.c
+@@ -48,3 +48,5 @@
+ #define HCI_HOST_TASK_PINNED_TO_CORE    (TASK_PINNED_TO_CORE)
++#ifndef HCI_HOST_TASK_STACK_SIZE
+ #define HCI_HOST_TASK_STACK_SIZE        (2048 + BT_TASK_EXTRA_STACK_SIZE)
++#endif
+ #define HCI_HOST_TASK_PRIO              (BT_TASK_MAX_PRIORITIES - 3)

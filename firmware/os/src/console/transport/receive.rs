@@ -106,7 +106,9 @@ pub async fn receive<'a>(class: &mut Receiver<'a, Driver<'a>>) {
                 }
             }
         }
-        crate::services::power::coordinator::wake();
+        crate::services::power::coordinator::wake_for(
+            crate::services::power::standby::WakeReason::Disconnect,
+        );
         // The host went away mid-push: drop the staged files.
 
         session = crate::platform::runtime::executors::services::run(move || {
