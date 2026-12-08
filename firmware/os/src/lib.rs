@@ -4,12 +4,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 extern crate alloc;
 
-#[cfg(all(feature = "lua-engine", feature = "ts-engine"))]
+#[cfg(all(feature = "lua-engine", feature = "ts-native-app"))]
 compile_error!(
-    "os requires exactly one script engine: lua-engine and ts-engine are mutually exclusive"
+    "os requires exactly one script engine: lua-engine and ts-native-app are mutually exclusive"
 );
-#[cfg(not(any(feature = "lua-engine", feature = "ts-engine")))]
-compile_error!("os requires exactly one script engine: enable lua-engine or ts-engine");
+#[cfg(not(any(feature = "lua-engine", feature = "ts-native-app")))]
+compile_error!("os requires exactly one script engine: enable lua-engine or ts-native-app");
 
 pub mod apps;
 #[cfg(target_os = "none")]

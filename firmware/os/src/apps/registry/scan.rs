@@ -120,12 +120,8 @@ fn load_dir(
         return Ok(None);
     }
     let (entry, size) = entry_file(vfs, dir, &m)?;
-    let selected = if cfg!(feature = "ts-engine") {
-        ".etb"
-    } else {
-        ".lua"
-    };
-    let source = if entry.ends_with(".lua") {
+    let is_lua = entry.ends_with(".lua");
+    let source = if is_lua {
         scan_prefix(vfs, &entry, size)
     } else {
         String::new()
@@ -137,10 +133,15 @@ fn load_dir(
             is_file(vfs, &format!("{d}/{rel}.lua")) || is_file(vfs, &format!("{d}/{rel}/init.lua"))
         })
     });
-    if !entry.ends_with(selected) {
+    let runnable = if is_lua {
+        cfg!(feature = "lua-engine")
+    } else {
+        cfg!(feature = "ts-native-app")
+    };
+    if !runnable {
         missing.insert(
             0,
-            if entry.ends_with(".lua") {
+            if is_lua {
                 "engine:lua".into()
             } else {
                 "engine:ts".into()

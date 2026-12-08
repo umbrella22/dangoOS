@@ -30,7 +30,7 @@ def fonts_fixture(root):
 
 def app_fixture(root, engine="lua"):
     (root / "payload/scripts").mkdir(parents=True)
-    entry = "scripts/main.etb" if engine == "ts" else "scripts/main.lua"
+    entry = "scripts/main.etapp" if engine == "ts" else "scripts/main.lua"
     manifest = {"schema_version": 1, "id": "example", "entry": entry}
     (root / "payload/launcher.json").write_text(json.dumps(manifest))
     (root / "payload" / entry).write_bytes(b"\0\xfftransport fixture" if engine == "ts" else b"return 42")
@@ -63,7 +63,7 @@ class ResourceBundlesTests(unittest.TestCase):
     def test_ts_transport_preserves_binary_bytes_and_rejects_engine_mismatch(self):
         report = app_fixture(self.root, "ts")
         self.assertEqual(BUNDLES.application(self.root), report)
-        self.assertEqual((self.root / "payload/scripts/main.etb").read_bytes(), b"\0\xfftransport fixture")
+        self.assertEqual((self.root / "payload/scripts/main.etapp").read_bytes(), b"\0\xfftransport fixture")
         report["kind"] = "dango-lua-application"
         (self.root / "bundle.json").write_text(json.dumps(report))
         with self.assertRaisesRegex(ValueError, "engine kind"):

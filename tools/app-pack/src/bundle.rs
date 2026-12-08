@@ -32,7 +32,7 @@ fn bundle_kind(package: &Package) -> Result<&'static str> {
     };
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let manifest = os::apps::registry::parse_manifest(text, &package.id)?;
-    Ok(if manifest.entry.ends_with(".etb") {
+    Ok(if os::apps::ts::image::is_entry(&manifest.entry) {
         "embedts-application"
     } else {
         "dango-lua-application"

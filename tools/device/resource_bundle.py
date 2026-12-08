@@ -43,9 +43,10 @@ def application(root):
     require(manifest.get("schema_version") == 1 and manifest.get("id") == identity,
             "application identity mismatch")
     entry = manifest.get("entry")
-    require(isinstance(entry, str) and entry.endswith((".lua", ".etb"))
+    native = isinstance(entry, str) and entry.endswith((".etapp", ".s31app"))
+    require(isinstance(entry, str) and (native or entry.endswith(".lua"))
             and report["files"].get(entry, {}).get("kind") == "file", "application entry missing")
-    expected_kind = "embedts-application" if entry.endswith(".etb") else "dango-lua-application"
+    expected_kind = "embedts-application" if native else "dango-lua-application"
     require(report["kind"] == expected_kind, "application engine kind mismatch")
     return report
 

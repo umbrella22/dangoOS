@@ -159,28 +159,37 @@ fn standalone_bundle_verifies_actual_payload_and_detects_tampering() {
     host_fs::remove_dir_all(out).unwrap();
 }
 
+fn native_fixture() -> Vec<u8> {
+    let mut bytes = b"DGTSAOT\0".to_vec();
+    for value in [2u32, 0, 4, 4, 0, 4, 0, 0x8067] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes
+}
+
 #[test]
 fn ts_bundle_preserves_binary_payload_and_checks_engine_kind() {
     let out = std::env::temp_dir().join(format!("dango-ts-bundle-{}", std::process::id()));
     assert!(!out.exists());
-    // Transport fixture only; executable bytecode is validated by ts-engine.
-    let bytecode = b"\0\xffbinary package";
+    let image = native_fixture();
     let package = Package {
         id: "example".into(),
         files: Tree::from([
             (
                 "launcher.json".into(),
-                Entry::File(br#"{"schema_version":1,"id":"example","entry":"main.etb"}"#.to_vec()),
+                Entry::File(
+                    br#"{"schema_version":1,"id":"example","entry":"main.etapp"}"#.to_vec(),
+                ),
             ),
-            ("main.etb".into(), Entry::File(bytecode.to_vec())),
+            ("main.etapp".into(), Entry::File(image.clone())),
         ]),
         documentation: Tree::new(),
     };
     let mut report = bundle::export(&package, &out).unwrap();
     assert_eq!(report["kind"], "embedts-application");
     assert_eq!(
-        host_fs::read(out.join("payload/main.etb")).unwrap(),
-        bytecode
+        host_fs::read(out.join("payload/main.etapp")).unwrap(),
+        image
     );
     assert_eq!(bundle::verify(&out).unwrap(), report);
     report["kind"] = "dango-lua-application".into();
@@ -193,22 +202,22 @@ fn ts_bundle_preserves_binary_payload_and_checks_engine_kind() {
     host_fs::remove_dir_all(out).unwrap();
 }
 
-#[cfg(feature = "ts-engine")]
+#[cfg(feature = "ts-native-app")]
 #[test]
-fn precompiled_embedts_system_preserves_bytecode_and_registers_a_runnable_application() {
-    let bytes = include_bytes!("../../../resources/embedts/selftest.etb");
+fn precompiled_embedts_system_preserves_native_image_and_registers_a_runnable_application() {
+    let bytes = native_fixture();
     let package = Package {
         id: "ts-fixture".into(),
         files: Tree::from([
             (
                 "launcher.json".into(),
                 Entry::File(
-                    br#"{"schema_version":1,"id":"ts-fixture","entry":"scripts/main.etb"}"#
+                    br#"{"schema_version":1,"id":"ts-fixture","entry":"scripts/main.etapp"}"#
                         .to_vec(),
                 ),
             ),
             ("scripts".into(), Entry::Directory),
-            ("scripts/main.etb".into(), Entry::File(bytes.to_vec())),
+            ("scripts/main.etapp".into(), Entry::File(bytes.to_vec())),
         ]),
         documentation: Tree::new(),
     };
@@ -217,6 +226,6 @@ fn precompiled_embedts_system_preserves_bytecode_and_registers_a_runnable_applic
     assert_eq!(report["applications"][0]["runnable"], true);
     let tree = snapshot(&image).unwrap();
     assert!(
-        matches!(&tree["/apps/ts-fixture/scripts/main.etb"], Entry::File(actual) if actual == bytes)
+        matches!(&tree["/apps/ts-fixture/scripts/main.etapp"], Entry::File(actual) if actual == &bytes)
     );
 }

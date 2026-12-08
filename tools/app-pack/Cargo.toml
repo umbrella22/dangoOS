@@ -8,7 +8,7 @@ publish = false
 [features]
 default = ["lua-engine"]
 lua-engine = ["os/lua-engine"]
-ts-engine = ["os/ts-engine"]
+ts-native-app = ["os/ts-native-app"]
 
 [dependencies]
 fs = { path = "../../firmware/storage" }

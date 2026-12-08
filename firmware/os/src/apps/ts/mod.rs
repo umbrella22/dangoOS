@@ -1,7 +1,14 @@
-//! TypeScript application execution and OS host adapters.
-#[cfg(target_os = "none")]
+//! EmbedTS native application format and device runtime.
+#[cfg(all(feature = "ts-native-app", target_os = "none"))]
+mod abi;
+#[cfg(all(feature = "ts-native-app", target_os = "none"))]
+mod board;
+#[cfg(all(feature = "ts-native-app", target_os = "none"))]
 pub(crate) mod device;
-pub mod graphics;
-pub mod host;
-#[cfg(any(target_os = "none", test))]
-mod scheduling;
+#[cfg(all(feature = "ts-native-app", target_os = "none"))]
+mod graphics;
+#[cfg(all(feature = "ts-native-app", any(target_os = "none", test)))]
+mod host;
+pub mod image;
+#[cfg(all(feature = "ts-native-app", target_os = "none"))]
+mod native;

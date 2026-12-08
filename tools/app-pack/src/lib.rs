@@ -109,10 +109,12 @@ impl Package {
         )?;
         let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
         let manifest = registry::parse_manifest(text, &self.id)?;
-        require(
-            matches!(self.files.get(&manifest.entry), Some(Entry::File(_))),
-            "application entry missing",
-        )?;
+        let Some(Entry::File(entry)) = self.files.get(&manifest.entry) else {
+            return Err("application entry missing".into());
+        };
+        if os::apps::ts::image::is_entry(&manifest.entry) {
+            os::apps::ts::image::validate(entry)?;
+        }
         if let Some(icon) = manifest.icon {
             let Some(Entry::File(bytes)) = self.files.get(&icon) else {
                 return Err(format!("icon missing: {icon}"));

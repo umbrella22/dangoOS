@@ -1,4 +1,4 @@
-//! The Lua app registry on the device, and requests to the UI task about it.
+//! The application registry on the device, and requests to the UI task about it.
 //!
 //! The USB push protocol (`console`) changes `/data/apps` and then asks the
 //! UI task, which owns the launcher, to rescan, to open an app or to leave
@@ -44,7 +44,7 @@ pub async fn scan_task() {
 pub enum Action {
     /// Open the app with this id.
     Run(String),
-    /// Leave the running Lua app, back to the launcher.
+    /// Leave the running app, back to the launcher.
     Stop,
 }
 
@@ -127,14 +127,13 @@ pub fn scan(icons: &mut IconCache) -> Registry {
             warn!("apps: {line}")
         }))
     });
-    let reg = match scanned {
+    match scanned {
         Ok(reg) => reg,
         Err(e) => {
             warn!("apps: file system unavailable ({e}), Rust apps only");
             Registry::default()
         }
-    };
-    reg
+    }
 }
 
 static MANAGING: Mutex<RefCell<crate::apps::lifecycle::uninstall::Phase>> =

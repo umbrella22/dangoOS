@@ -637,6 +637,65 @@ fn push_commits_app_at_any_chunking() {
 }
 
 #[test]
+fn invalid_native_upload_preserves_the_installed_package_and_app_data() {
+    for extension in ["etapp", "s31app"] {
+        let mut v = vfs();
+        let mut session = Session::new();
+        let relative = format!("scripts/main.{extension}");
+        let entry = format!("/data/apps/hello/{relative}");
+        let data = "/data/appdata/hello/counter.txt";
+        let manifest = format!(
+            r#"{{"schema_version":1,"id":"hello","entry":"{relative}","display_name":"Native"}}"#,
+        );
+        v.create_dir_all("/data/apps/hello/scripts").unwrap();
+        v.create_dir_all("/data/appdata/hello").unwrap();
+        v.write_file(&entry, b"installed image").unwrap();
+        v.write_file(data, b"counter=4").unwrap();
+
+        let mut upload = b"@mosaico begin hello\n".to_vec();
+        upload.extend(file_cmd("launcher.json", manifest.as_bytes()));
+        upload.extend(file_cmd(&relative, b"malformed image"));
+        upload.extend_from_slice(b"@mosaico commit hello run\n");
+        let effects = run(&mut v, &mut session, &upload, 7);
+
+        assert!(replies(&effects)
+            .last()
+            .unwrap()
+            .contains("invalid S31 App image"));
+        assert!(!effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Reload { .. })));
+        assert_eq!(v.read_file(&entry).unwrap(), b"installed image");
+        assert_eq!(v.read_file(data).unwrap(), b"counter=4");
+    }
+}
+
+#[test]
+fn bytecode_upload_is_rejected_before_replacing_an_installed_app() {
+    let mut v = vfs();
+    let mut session = Session::new();
+    run(&mut v, &mut session, &push_stream(false), 512);
+    let installed = "/data/apps/hello/scripts/main.lua";
+    let before = v.read_file(installed).unwrap();
+    let mut upload = b"@mosaico begin hello\n".to_vec();
+    upload.extend(file_cmd(
+        "launcher.json",
+        br#"{"schema_version":1,"id":"hello","entry":"main.etb"}"#,
+    ));
+    upload.extend(file_cmd("main.etb", b"EMBEDTS\0"));
+    upload.extend_from_slice(b"@mosaico commit hello run\n");
+    let effects = run(&mut v, &mut session, &upload, 7);
+    assert!(replies(&effects)
+        .last()
+        .unwrap()
+        .contains("Rebuild the TypeScript source as .etapp"));
+    assert!(!effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Reload { .. })));
+    assert_eq!(v.read_file(installed).unwrap(), before);
+}
+
+#[test]
 fn commit_replaces_old_files_and_rm_removes() {
     let mut v = vfs();
     v.create_dir_all("/data/apps/hello/old").unwrap();

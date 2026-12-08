@@ -27,7 +27,7 @@ sed -nE 's/^[[:space:]]*(PROVIDE[[:space:]]*\([[:space:]]*)?([A-Za-z_][A-Za-z0-9
     "$ROM"/*.ld | sort -u > "$tmp/rom"
 shopt -s nullglob
 libs=()
-for package in fs app-host lua-engine embedts-engine esp-bluedroid; do
+for package in fs app-host lua-engine esp-bluedroid; do
     libs+=("$BUILD/$package"-*/out/*.a "$BUILD/$package"/*/out/*.a)
 done
 (( ${#libs[@]} )) || { echo "no C libraries under $BUILD; run cargo fw first" >&2; exit 2; }

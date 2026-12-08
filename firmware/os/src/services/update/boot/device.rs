@@ -92,7 +92,7 @@ fn exercise_vm() -> bool {
     }
     matches!(vm.resume(), lua_engine::Step::Done)
 }
-#[cfg(feature = "ts-engine")]
+#[cfg(feature = "ts-native-app")]
 fn exercise_vm() -> bool {
     crate::apps::runtime::selftest()
 }

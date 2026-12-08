@@ -192,7 +192,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
     let mut pending_touch = false;
     let mut last_screen = app.screen();
     let mut gestures = EdgeGestures::new();
-    let mut last_page = app.page();
+    let mut last_route = app.route();
     let mut settings_sync = settings::Sync::new(app.hub().settings);
     let mut startup = match startup::Startup::new() {
         Ok(startup) => Some(startup),
@@ -613,10 +613,13 @@ pub async fn ui_task(mut plane: PlaneUi) {
             runtime.begin_shutdown();
         }
         voice_sync.poll(&mut app, &mut ui, &mut runtime, now_ms);
-        if app.page() != last_page {
+        // A registry rescan can move an app to a different launcher slot.
+        let from = last_route.page(app.registry());
+        let to = app.page();
+        if from != to {
             crate::shell::lifecycle::device::apply(
-                last_page,
-                app.page(),
+                from,
+                to,
                 &app,
                 &mut gestures,
                 &mut runtime,
@@ -625,8 +628,8 @@ pub async fn ui_task(mut plane: PlaneUi) {
                 now_ms,
             );
             last_timer_second = u32::MAX;
-            last_page = app.page();
         }
+        last_route = app.route();
         let preferences = settings_sync.poll(&mut app, &mut ui, port.is_busy(), &mut frames, radio);
 
         if lua::take_lvgl_release() || !is_lua_page(app.page()) || buttons::shutdown_requested() {

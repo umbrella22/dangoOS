@@ -55,7 +55,11 @@ pub fn parse_manifest(text: &str, dir_name: &str) -> Result<Manifest, String> {
         return Err(format!("id {id:?} does not match the directory"));
     }
     let entry = string("entry")?.ok_or("entry missing")?;
-    if !relative_path_is_valid(&entry) || !(entry.ends_with(".lua") || entry.ends_with(".etb")) {
+    if entry.ends_with(".etb") {
+        return Err("EmbedTS bytecode is retired. Rebuild the TypeScript source as .etapp".into());
+    }
+    let supported_entry = entry.ends_with(".lua") || crate::apps::ts::image::is_entry(&entry);
+    if !relative_path_is_valid(&entry) || !supported_entry {
         return Err(format!("bad entry {entry:?}"));
     }
     let icon = string("icon")?;

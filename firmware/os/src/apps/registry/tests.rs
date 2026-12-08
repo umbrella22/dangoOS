@@ -244,16 +244,21 @@ fn no_lua_apps_without_a_file_system() {
 }
 
 #[test]
-fn engine_selection_rejects_the_other_entry_and_does_not_scan_bytecode_as_lua() {
+fn engine_selection_routes_native_entries_and_skips_retired_bytecode() {
     let mut v = vfs();
-    for (id, extension) in [("lua", "lua"), ("ts", "etb")] {
+    for (id, extension) in [
+        ("lua", "lua"),
+        ("ts", "etapp"),
+        ("legacy", "s31app"),
+        ("bytecode", "etb"),
+    ] {
         put(
             &mut v,
             &format!("/data/apps/{id}/launcher.json"),
             &manifest(id, "").replace("main.lua", &format!("main.{extension}")),
         );
         // A binary package can contain Lua-like bytes, with no module meaning.
-        let source = if extension == "etb" {
+        let source = if extension != "lua" {
             "\0require('missing')"
         } else {
             "return 42"
@@ -267,7 +272,8 @@ fn engine_selection_rejects_the_other_entry_and_does_not_scan_bytecode_as_lua() 
     let registry = Registry::scan(&mut v, &mut IconCache::new(), &mut |_| {});
     for (id, selected, missing) in [
         ("lua", cfg!(feature = "lua-engine"), "engine:lua"),
-        ("ts", cfg!(feature = "ts-engine"), "engine:ts"),
+        ("ts", cfg!(feature = "ts-native-app"), "engine:ts"),
+        ("legacy", cfg!(feature = "ts-native-app"), "engine:ts"),
     ] {
         let entry = &registry.apps[registry.find(id).unwrap()];
         assert_eq!(entry.runnable(), selected);
@@ -280,6 +286,7 @@ fn engine_selection_rejects_the_other_entry_and_does_not_scan_bytecode_as_lua() 
             }
         );
     }
+    assert!(registry.find("bytecode").is_none());
 }
 
 #[test]

@@ -1067,16 +1067,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "embedts-engine"
-version = "0.1.0"
-source = "git+https://github.com/umbrella22/EmbedTypescript.git?rev=98eaf67207874467eaffcc725780ed319f65a5ee#98eaf67207874467eaffcc725780ed319f65a5ee"
-dependencies = [
- "cc",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "enumset"
 version = "1.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2227,7 +2217,6 @@ dependencies = [
  "embassy-usb",
  "embedded-io 0.7.1",
  "embedded-io-async 0.7.0",
- "embedts-engine",
  "escope-agent",
  "escope-lvgl",
  "escope-protocol",
@@ -2245,6 +2234,7 @@ dependencies = [
  "fs",
  "getrandom",
  "jpeg-encoder",
+ "libm",
  "log",
  "lua-engine",
  "md-5",
@@ -2847,15 +2837,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "script-bench-runner"
-version = "0.7.0"
-dependencies = [
- "embedts-engine",
- "lua-engine",
- "serde_json",
-]
 
 [[package]]
 name = "sdio"

@@ -19,4 +19,4 @@ python3 tools/device/console.py push apps/examples/hardware --run --follow
 接口与资源清理约定
 见 [Lua 应用开发](../../docs/guides/lua-apps.md) 和 [硬件接口](../../docs/guides/lua-hardware.md)。
 
-TS 源码示例在独立 [EmbedTypescript/examples](https://github.com/umbrella22/EmbedTypescript/tree/main/examples) 维护，构建为 `.etb` 后由 OS 安装。
+TS 源码示例在独立 [EmbedTypescript/examples](https://github.com/umbrella22/EmbedTypescript/tree/main/typescript/examples) 维护，构建为 `.etapp` 后安装到原生应用固件。

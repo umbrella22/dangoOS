@@ -115,7 +115,7 @@ dangoOS 使用 Rust、LVGL 和构建时选择的 Lua / TS 引擎。应用代码�
 | [firmware/runtime/app-host](firmware/runtime/app-host/README.md) | 引擎共享的数据契约与图像编解码 |
 | [firmware/storage](firmware/storage)                          | 文件系统与 NAND 存储           |
 | [apps](apps/README.md) | `builtin/` 内置应用与 `examples/` 开发示例 |
-| [resources](resources/README.md)                  | 可分发团子和 EmbedTS 字节码 |
+| [resources](resources/README.md)                  | 可分发团子皮肤 |
 | [tools](tools/README.md) | 检查、设备、素材和应用打包工具 |
 | [tools/release](tools/release/README.md)     | 固件打包、校验与发布工具       |
 
@@ -136,9 +136,9 @@ python3 tools/release/package.py build --out target/release-local \
 v0.7.0 按录音时长分配语音内存，分块播放 WAV 和保存相机 JPEG，并调整 Wi-Fi 与经典蓝牙同时工作时的片内内存使用。两轮 S31 外放长句的测量条件和结果见 [v0.7.0 发布说明](tools/release/notes/v0.7.0.md)。
 
 团子行为由固件内的 Rust 运行时提供，随固件更新；不再加载 Lua 或 TS 行为脚本。
-默认前台应用引擎使用 Lua。`cargo fw-ts` 关闭默认 features 并接入外部 EmbedTS 引擎；每份固件只链接一个脚本引擎，同时选择或均未选择时构建失败。
+默认固件使用 Lua 前台运行时。`cargo fw-ts` 选择 S31 的 EmbedTS 原生应用加载器。固件需要选择一种前台运行时。
 
-TypeScript 构建器、引擎、SDK 和应用源码维护于独立的 [EmbedTypescript](https://github.com/umbrella22/EmbedTypescript) 仓库，按 `builder/`、`engine/`、`sdk/`、`examples/` 组织。本仓库仅保留 Rust 宿主适配及 `resources/embedts/` 预编译输入，固件构建和测试不编译 TS。应用入口使用 **EmbedTS Bytecode（`.etb`）**。接入与更新流程见 [EmbedTS 接入](firmware/os/EMBEDTS.md)。
+[EmbedTypescript](https://github.com/umbrella22/EmbedTypescript) 维护 Rust 构建器、SDK 和 TypeScript 应用源码。构建器生成 **EmbedTS Application（`.etapp`）**，可经 USB 更新和运行。构建、格式与兼容性见 [EmbedTS 接入](firmware/os/EMBEDTS.md)。
 
 引擎依赖在根 `Cargo.toml` 中固定到 GitHub 的完整 commit SHA，OS 与基准 runner 共用该版本，`Cargo.lock` 记录来源。构建本仓库无需相邻的 EmbedTypescript checkout；首次运行 `cargo fetch --locked` 后可离线检查。CI 直接使用锁定依赖，OS 中不安装 pnpm 或构建 TS 源码。
 

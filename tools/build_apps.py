@@ -48,7 +48,7 @@ def build(source: Path, output: Path, selected: Path | None = None) -> None:
                     raise ValueError(f"symbolic application resource: {item}")
                 if item.is_dir() or item.name in ("launcher.json", "package.json", "tsconfig.json"):
                     continue
-                if item.suffix in (".ts", ".etb"):
+                if item.suffix in (".ts", ".etb", ".etapp", ".s31app"):
                     continue
                 target = destination / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
