@@ -161,7 +161,7 @@ fn standalone_bundle_verifies_actual_payload_and_detects_tampering() {
 
 fn native_fixture() -> Vec<u8> {
     let mut bytes = b"DGTSAOT\0".to_vec();
-    for value in [2u32, 0, 4, 4, 0, 4, 0, 0x8067] {
+    for value in [3u32, 0, 4, 4, 0, 4, 0, 0x8067] {
         bytes.extend(value.to_le_bytes());
     }
     bytes

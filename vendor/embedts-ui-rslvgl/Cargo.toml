@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "embedts-ui-rslvgl"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "EmbedTS ABI 3 view adapter for an existing LVGL instance"
+
+[features]
+escope = ["dep:escope-lvgl", "dep:escope-protocol"]
+
+[dependencies]
+rs_lvgl_sys = { version = "0.8", default-features = false }
+escope-lvgl = { version = "0.2", default-features = false, optional = true }
+escope-protocol = { version = "0.2", default-features = false, optional = true }
+
+[dev-dependencies]
+rs_lvgl_sys = { version = "0.8", default-features = false, features = ["use-vendored-config"] }

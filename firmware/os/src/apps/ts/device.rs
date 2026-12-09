@@ -2,7 +2,6 @@
 use super::{graphics::Publication, native};
 use crate::apps::registry::LuaApp;
 use alloc::{string::String, vec::Vec};
-use app_host::ui::{UiCommand, UiReply};
 use core::{
     alloc::{GlobalAlloc, Layout},
     cell::RefCell,
@@ -100,8 +99,8 @@ pub(super) fn publish_frame(id: u32, frame: Publication) {
     critical_section::with(|cs| *FRAME.borrow_ref_mut(cs) = Some((id, frame)));
 }
 
-static LVGL_REQUEST: Mutex<RefCell<Option<(u32, UiCommand)>>> = Mutex::new(RefCell::new(None));
-pub(super) static LVGL_REPLY: Signal<CriticalSectionRawMutex, (u32, Result<UiReply, String>)> =
+static LVGL_REQUEST: Mutex<RefCell<Option<(u32, Vec<u8>)>>> = Mutex::new(RefCell::new(None));
+pub(super) static LVGL_REPLY: Signal<CriticalSectionRawMutex, (u32, Result<Vec<u8>, String>)> =
     Signal::new();
 static LVGL_TAKEN: Mutex<RefCell<Option<u32>>> = Mutex::new(RefCell::new(None));
 static LVGL_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -112,7 +111,7 @@ pub fn take_lvgl_release() -> bool {
 pub fn lvgl_cleanup_pending() -> bool {
     LVGL_RELEASE.load(Ordering::Acquire) || STOP.load(Ordering::Acquire)
 }
-pub fn take_lvgl_command() -> Option<UiCommand> {
+pub fn take_lvgl_command() -> Option<Vec<u8>> {
     critical_section::with(|cs| {
         let request = LVGL_REQUEST.borrow_ref_mut(cs).take();
         if STOP.load(Ordering::Acquire) || START.signaled() || MANAGEMENT.load(Ordering::Acquire) {
@@ -124,7 +123,7 @@ pub fn take_lvgl_command() -> Option<UiCommand> {
         })
     })
 }
-pub fn complete_lvgl(reply: Result<UiReply, String>) {
+pub fn complete_lvgl(reply: Result<Vec<u8>, String>) {
     if let Some(id) = critical_section::with(|cs| LVGL_TAKEN.borrow_ref_mut(cs).take()) {
         LVGL_REPLY.signal((id, reply));
         WAKE.signal(());
@@ -133,7 +132,7 @@ pub fn complete_lvgl(reply: Result<UiReply, String>) {
 pub async fn wait_lvgl_ready() {
     LVGL_READY.wait().await;
 }
-pub(super) fn publish_lvgl(id: u32, command: UiCommand) {
+pub(super) fn publish_lvgl(id: u32, command: Vec<u8>) {
     LVGL_REPLY.reset();
     critical_section::with(|cs| *LVGL_REQUEST.borrow_ref_mut(cs) = Some((id, command)));
     LVGL_READY.signal(());

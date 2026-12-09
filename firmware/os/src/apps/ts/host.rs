@@ -45,32 +45,6 @@ pub(super) fn output<T>(result: Result<T, i32>) -> Result<T, HostError> {
     result.map_err(|code| HostError::new(code, "service rejected output request"))
 }
 
-#[cfg(target_os = "none")]
-pub(super) fn ui_command(
-    operation: &str,
-    args: String,
-    root: &str,
-) -> Result<app_host::ui::UiCommand, HostError> {
-    let op = operation
-        .strip_prefix("ui.")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| invalid("UI operation required"))?;
-    if matches!(op, "batch" | "batch_commit") {
-        if args.len() > app_host::ui::BATCH_BYTES_MAX {
-            return Err(invalid("UI batch exceeds its byte contract"));
-        }
-        // Decode the bounded batch on the UI owner.
-    } else {
-        let _: Vec<Value> = arguments(&args)?;
-    }
-    Ok(app_host::ui::UiCommand {
-        op: op.into(),
-        args,
-        bytes: Vec::new(),
-        root: root.into(),
-    })
-}
-
 fn storage_path(root: &str, value: &Value) -> Result<String, HostError> {
     let path = text(value)?;
     if path.contains('\0') {

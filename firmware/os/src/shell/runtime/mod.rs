@@ -169,7 +169,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
     // first tap look ancient or future-dated.
     let boot_ms = now_us() / 1000;
     let mut runtime = Runtime::new(boot_ms, Rc::clone(&control));
-    let mut lua_lvgl = crate::apps::native_ui::NativeUiService::new(WIDTH as u16, HEIGHT as u16);
+    let mut foreground_ui = native::Service::new(WIDTH as u16, HEIGHT as u16);
     // Touch is held off through the entrance: a finger resting on the glass
     // during boot must not interrupt the drop.
     runtime.ignore_touch_until(boot_ms + MosaicoApp::touch_hold_off_ms());
@@ -314,7 +314,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
         // The bootloader's static splash precedes application UI startup.
         if buttons::low_battery_requested() {
             lua::stop();
-            lua_lvgl.release();
+            foreground_ui.release();
             if app.screen() != Screen::LowBattery {
                 app.show_low_battery();
                 lvgl_port::set_pointer(0, 0, false);
@@ -347,7 +347,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
                 crate::services::settings::device::preferences().saving_revision,
             );
             crate::services::settings::device::skin_feedback_painted();
-            lua_lvgl.release();
+            foreground_ui.release();
             while INPUT.try_receive().is_ok() {}
             while SENSOR_EVENTS.try_receive().is_ok() {}
             // Installation retains only the native progress view. Lua and the
@@ -454,7 +454,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
             &mut press_state,
             &mut pending_touch,
             frames.slide != Slide::Idle,
-            lua_lvgl.active(),
+            foreground_ui.active(),
             now_ms,
         )
         .await;
@@ -633,13 +633,13 @@ pub async fn ui_task(mut plane: PlaneUi) {
         let preferences = settings_sync.poll(&mut app, &mut ui, port.is_busy(), &mut frames, radio);
 
         if lua::take_lvgl_release() || !is_lua_page(app.page()) || buttons::shutdown_requested() {
-            release_lua_native(&mut lua_lvgl);
+            native::release(&mut foreground_ui);
         }
         if frames.slide == Slide::Idle {
-            if lua_lvgl.has_pending() {
-                continue_lua_native(&mut lua_lvgl);
+            if foreground_ui.has_pending() {
+                native::resume(&mut foreground_ui);
             } else if let Some(command) = lua::take_lvgl_command() {
-                execute_lua_native(&mut lua_lvgl, command);
+                native::execute(&mut foreground_ui, command);
             }
         }
 
@@ -721,14 +721,14 @@ pub async fn ui_task(mut plane: PlaneUi) {
             HEARTBEATS.fetch_add(1, Ordering::Release);
         }
 
-        // Reuse only this loop's existing idle interval for native Lua RPCs.
+        // Reuse only this loop's existing idle interval for foreground UI RPCs.
         // Every request still runs on this sole LVGL owner. The deadline never
-        // moves, and eight requests cap work even if the Lua task floods us.
+        // moves, and eight requests cap work even when more work is queued.
         // Input, behavior, ticking and rendering stay in the normal loop.
         let deadline = Instant::now() + UI_PERIOD;
 
         let mut window = crate::apps::native_ui::RpcWindow::until(deadline.as_micros());
-        let mut return_to_main = frames.slide == Slide::Idle && lua_lvgl.has_pending();
+        let mut return_to_main = frames.slide == Slide::Idle && foreground_ui.has_pending();
         if !return_to_main
             && frames.slide == Slide::Idle
             && is_lua_page(app.page())
@@ -748,9 +748,9 @@ pub async fn ui_task(mut plane: PlaneUi) {
                             break;
                         }
                         if let Some(command) = lua::take_lvgl_command() {
-                            execute_lua_native(&mut lua_lvgl, command);
+                            native::execute(&mut foreground_ui, command);
                             window.completed();
-                            if lua_lvgl.has_pending() {
+                            if foreground_ui.has_pending() {
                                 return_to_main = true;
                                 break;
                             }
@@ -781,4 +781,3 @@ use crate::shell::lifecycle::is_lua_page;
 use app_requests::apply_apps_request;
 
 use frames::Slide;
-use native::{continue_lua_native, execute_lua_native, release_lua_native};

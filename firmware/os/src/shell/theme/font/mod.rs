@@ -90,7 +90,11 @@ impl StaticFont {
     /// The `rs_lvgl_ui` handle.
     pub fn font(&'static self) -> Font {
         // SAFETY: `self` is a fully initialized static descriptor.
-        unsafe { Font::from_raw(&self.0) }
+        unsafe { Font::from_raw(self.as_raw()) }
+    }
+
+    pub(crate) fn as_raw(&'static self) -> *const lvgl_sys::lv_font_t {
+        &self.0
     }
 
     const fn new(source: &'static FontSource) -> Self {

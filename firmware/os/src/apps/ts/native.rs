@@ -9,7 +9,7 @@ use super::{
     image,
 };
 use crate::apps::registry::LuaApp;
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 use core::{
     alloc::Layout,
     cell::{Cell, RefCell},
@@ -18,6 +18,9 @@ use core::{
     sync::atomic::{AtomicU32, Ordering},
 };
 use embassy_futures::select::{select, Either};
+use embedts_ui_rslvgl::wire;
+
+const STORAGE_ARGS_MAX: usize = 16 * 1024;
 
 struct Executable {
     ptr: NonNull<u8>,
@@ -81,6 +84,7 @@ enum Wait {
     Sleep(u32),
     Present,
     Json(JsonRequest),
+    View(Vec<u8>),
 }
 
 struct JsonRequest {
@@ -119,8 +123,7 @@ struct Session<'a> {
     board: Board<'a>,
     wait: Cell<Option<Wait>>,
     reply: Cell<i32>,
-    json: RefCell<Option<Result<String, HostError>>>,
-    ui_first_frame: Cell<bool>,
+    service_reply: RefCell<Option<Result<Vec<u8>, HostError>>>,
 }
 
 impl Session<'_> {
@@ -133,15 +136,18 @@ impl Session<'_> {
             panic: app_panic,
             print,
             now_ms,
-            open,
-            close,
-            begin,
-            draw,
-            text,
+            surface: abi::Surface {
+                open,
+                close,
+                begin,
+                draw,
+                text,
+            },
             wait,
             reply,
             request_json,
-            reply_json,
+            request_view,
+            reply_service,
         }
     }
 
@@ -164,7 +170,7 @@ impl Session<'_> {
         abi::COMPLETE
     }
 
-    async fn ui(&self, request: JsonRequest, root: &str) -> Result<String, HostError> {
+    async fn view(&self, request: Vec<u8>) -> Result<Vec<u8>, HostError> {
         if controls_blocked() {
             return Err(stopped());
         }
@@ -174,9 +180,9 @@ impl Session<'_> {
                 "framebuffer already owns screen",
             ));
         }
-        let command = host::ui_command(&request.operation, request.args, root)?;
+        let mount = request.first() == Some(&wire::MOUNT);
         let id = NEXT_UI.fetch_add(1, Ordering::Relaxed);
-        publish_lvgl(id, command);
+        publish_lvgl(id, request);
         let result = loop {
             let (received, reply) = LVGL_REPLY.wait().await;
             if received == id {
@@ -184,51 +190,48 @@ impl Session<'_> {
             }
         };
         let reply = result.map_err(|error| HostError::new(app_host::esp_err::FAIL, error))?;
-        match request.operation.as_str() {
-            "ui.init" => self.board.graphics.borrow_mut().ui = true,
-            "ui.deinit" => self.board.graphics.borrow_mut().ui = false,
-            "ui.frame_end" if self.ui_first_frame.replace(false) => {
-                log::info!(
-                    "app first-frame id={} engine=native-ui us={}",
-                    self.board.id,
-                    clock_us()
-                );
-            }
-            _ => {}
+        if mount {
+            self.board.graphics.borrow_mut().ui = true;
+            log::info!(
+                "app first-frame id={} engine=native-ui us={}",
+                self.board.id,
+                clock_us()
+            );
         }
-        Ok(reply.json)
+        Ok(reply)
     }
 
     async fn service(&self, pending: Wait, root: &str) -> bool {
-        if let Wait::Json(request) = pending {
-            let result = if request.operation.starts_with("storage.") {
+        let wait = match pending {
+            Wait::Json(request) => {
                 // Finish any accepted file operation before starting a new instance.
-                request.storage(root.into()).await
-            } else if request.operation.starts_with("ui.") {
-                match select(wait_for_stop(), self.ui(request, root)).await {
+                let result = request.storage(root.into()).await.map(String::into_bytes);
+                self.service_reply.replace(Some(result));
+                return !controls_blocked();
+            }
+            Wait::View(request) => {
+                let result = match select(wait_for_stop(), self.view(request)).await {
                     Either::First(()) => return false,
                     Either::Second(result) => result,
-                }
-            } else {
-                Err(HostError::new(
-                    app_host::esp_err::NOT_SUPPORTED,
-                    "unsupported native JSON operation",
-                ))
-            };
-            self.json.replace(Some(result));
-            return !controls_blocked();
-        }
-        let response = async {
-            match pending {
-                Wait::Sleep(ms) => {
+                };
+                self.service_reply.replace(Some(result));
+                return !controls_blocked();
+            }
+            Wait::Sleep(ms) => {
+                select(wait_for_stop(), async {
                     Board::sleep(ms).await;
                     abi::COMPLETE
-                }
-                Wait::Present => self.result(self.board.present().await, i32::from),
-                Wait::Json(_) => unreachable!(),
+                })
+                .await
+            }
+            Wait::Present => {
+                select(wait_for_stop(), async {
+                    self.result(self.board.present().await, i32::from)
+                })
+                .await
             }
         };
-        match select(wait_for_stop(), response).await {
+        match wait {
             Either::First(()) => false,
             Either::Second(reply) => {
                 self.reply.set(reply);
@@ -344,33 +347,54 @@ unsafe extern "C" fn request_json(
     args: abi::Bytes,
 ) -> i32 {
     let session = unsafe { session(context) };
-    if args.len > app_host::ui::BATCH_BYTES_MAX {
+    if args.len > STORAGE_ARGS_MAX {
         return abi::FAILED;
     }
     let Ok(operation) = core::str::from_utf8(unsafe { operation.as_slice() }) else {
         return abi::FAILED;
     };
+    if !operation.starts_with("storage.") {
+        return abi::FAILED;
+    }
     let Ok(args) = core::str::from_utf8(unsafe { args.as_slice() }) else {
         return abi::FAILED;
     };
-    session.json.replace(None);
-    session.request(Wait::Json(JsonRequest {
-        operation: operation.into(),
-        args: args.into(),
-    }))
+    request_service(
+        session,
+        Wait::Json(JsonRequest {
+            operation: operation.into(),
+            args: args.into(),
+        }),
+    )
 }
 
-unsafe extern "C" fn reply_json(context: *const c_void, output: *mut abi::JsonReply) {
+unsafe extern "C" fn request_view(context: *const c_void, bytes: abi::Bytes) -> i32 {
+    if bytes.len == 0 || bytes.len > wire::REQUEST_BYTES_MAX {
+        return abi::FAILED;
+    }
+    let request = unsafe { bytes.as_slice() }.to_vec();
+    request_service(unsafe { session(context) }, Wait::View(request))
+}
+
+fn request_service(session: &Session<'_>, request: Wait) -> i32 {
+    let status = session.request(request);
+    if status == abi::COMPLETE {
+        session.service_reply.replace(None);
+    }
+    status
+}
+
+unsafe extern "C" fn reply_service(context: *const c_void, output: *mut abi::ServiceReply) {
     let session = unsafe { session(context) };
-    let reply = session.json.borrow();
+    let reply = session.service_reply.borrow();
     let (code, bytes) = match reply.as_ref() {
-        Some(Ok(value)) => (abi::COMPLETE, value.as_bytes()),
+        Some(Ok(value)) => (abi::COMPLETE, value.as_slice()),
         Some(Err(error)) => (error.code, error.message.as_bytes()),
         None => (abi::FAILED, b"missing native host reply".as_slice()),
     };
     // The module reads this borrowed span before its next request.
     unsafe {
-        output.write(abi::JsonReply {
+        output.write(abi::ServiceReply {
             code,
             bytes: abi::Bytes::new(bytes),
         })
@@ -389,8 +413,7 @@ pub(super) async fn run(app: &LuaApp) -> Result<(), String> {
         board: Board::new(&app.id),
         wait: Cell::new(None),
         reply: Cell::new(abi::FAILED),
-        json: RefCell::new(None),
-        ui_first_frame: Cell::new(true),
+        service_reply: RefCell::new(None),
     };
     let api = session.api(app.args_json.as_bytes());
     let mut state = core::ptr::null_mut();

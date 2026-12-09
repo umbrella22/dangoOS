@@ -16,6 +16,10 @@ flowchart LR
 
 ## 构建和安装
 
+已采用 S31ONE03 的设备可通过 Recovery 安装 dangoOS v0.8.0 发布中的
+`dangoOS-v0.8.0-esp32s31-embedts-main.bin`。新设备先安装标准 full ZIP 建立分区和
+Recovery，随后安装该主镜像。请使用同一发布的 `SHA256SUMS` 核对固件。
+
 在应用源码目录运行 EmbedTypescript 的原生命令。S31 Rust 工具链可通过 `doctor` 检查缺失的目标库。
 
 ```sh
@@ -35,11 +39,13 @@ cargo run -p app-pack --no-default-features --features ts-native-app -- \
 
 ## 应用格式和执行
 
-`.etapp` 与旧 `.s31app` 共用 S31 ABI 2，包含位置无关的可执行映像、BSS 长度和相对重定位表。加载器验证映像布局、入口和重定位后，从 PSRAM 调用 START、POLL 和 STOP。应用在计时器、显示提交和服务请求处让出执行。替换应用时，前一实例先完成已提交的文件操作，释放状态和显示占用。
+S31 ABI 3 的 `.etapp` 包含位置无关的可执行映像、BSS 长度和相对重定位表。加载器验证 ABI、映像布局、入口和重定位后，从 PSRAM 调用 START、POLL 和 STOP。应用在计时器、显示提交和服务请求处让出执行。替换应用时，前一实例先完成已提交的文件操作，释放状态和显示占用。
+
+View 的挂载、更新和点击回执通过二进制协议交给现有 LVGL 线程，由 `vendor/embedts-ui-rslvgl` 处理。文件服务和启动参数使用 JSON。
 
 S31 原生应用拥有固件权限。ABI 校验用于兼容性和映像布局，安装来源需与固件具备同等信任。
 
-旧 `.etb` 应用需要从 TypeScript 源码重新编译。沿用原应用 ID 安装时继续使用原有应用数据目录。
+旧版应用需要从 TypeScript 源码重新构建为 ABI 3 `.etapp`。沿用原应用 ID 安装时继续使用原有应用数据目录。
 
 ## 验证
 

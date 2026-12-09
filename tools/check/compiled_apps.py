@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def check():
     lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
     leaked = [p["name"] for p in lock["package"]
-              if p["name"].startswith(("embedts-", "tsrs_", "quickjs"))]
+              if p["name"].startswith(("embedts-", "tsrs_", "quickjs"))
+              and p["name"] != "embedts-ui-rslvgl"]
     assert not leaked, leaked
     sources = [ROOT / p for p in ("firmware", "apps", "tools", "tests")]
     assert not [p for folder in sources for pattern in ("*.ts", "*.tsx", "*.mts", "*.cts")

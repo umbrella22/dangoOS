@@ -20,15 +20,17 @@ def check_artifacts(root: Path, nm: str) -> dict:
         names = {line.split()[-1] for line in symbols.splitlines() if line.split()}
         leaked = sorted(name for name in names if re.match(r"(?:JS_|__JS_|embedts_)", name))
         assert not leaked, (engine, leaked)
-        native = b"native app start id=" in elf.read_bytes()
+        binary = elf.read_bytes()
+        native = b"native app start id=" in binary
         assert native == (engine == "ts"), (engine, "native app loader")
+        assert (b"DANGO_S31_EMBEDTS_ABI3\0" in binary) == native, (engine, "EmbedTS release marker")
         assert ("lua_newstate" in names) == (engine == "lua"), (engine, "Lua VM")
         tree = (root / f"{engine}-dependencies.txt").read_text()
         assert bool(re.search(r"^lua-engine v", tree, re.MULTILINE)) == (engine == "lua"), tree
         assert not any(name in tree.lower() for name in ("embedts-engine", "quickjs", "embedts-builder", "tsrs_"))
         evidence["profiles"][engine] = {
-            "elf": str(elf), "sha256": hashlib.sha256(elf.read_bytes()).hexdigest(),
-            "elf_bytes": elf.stat().st_size, "native_loader": native, "lua_vm": engine == "lua",
+            "elf": str(elf), "sha256": hashlib.sha256(binary).hexdigest(),
+            "elf_bytes": len(binary), "native_loader": native, "lua_vm": engine == "lua",
         }
     return evidence
 

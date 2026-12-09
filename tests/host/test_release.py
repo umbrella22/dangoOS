@@ -18,7 +18,7 @@ API = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(API)
 
 
-def application(version="0.3.0", marker=True, project="mosaico-s31"):
+def application(version="0.3.0", marker=True, project="mosaico-s31", embedts_abi=None):
     header = bytearray(24)
     header[:4] = bytes([0xE9, 1, 2, 0x40])
     header[23] = 1
@@ -31,6 +31,9 @@ def application(version="0.3.0", marker=True, project="mosaico-s31"):
     if marker:
         value = b"DANGO_S31_SINGLE_MAIN_S31ONE03\0"
         segment[256:256 + len(value)] = value
+    if embedts_abi is not None:
+        value = f"DANGO_S31_EMBEDTS_ABI{embedts_abi}\0".encode("ascii")
+        segment[320:320 + len(value)] = value
     data = header + struct.pack("<II", 0x40000020, len(segment)) + segment
     checksum = 0xEF
     for value in segment:
@@ -127,6 +130,17 @@ class ReleaseTests(unittest.TestCase):
             damaged[offset] ^= 1
             with self.subTest(offset=offset), self.assertRaises(ValueError):
                 API.checked_application(damaged, "0.3.0")
+
+    def test_embedts_artifact_binds_abi_to_image(self):
+        stem = "dangoOS-v0.3.0-esp32s31"
+        payload = application(embedts_abi=3)
+        item = API.embedts_artifact(payload, "0.3.0", stem)
+        self.assertEqual(item["file"], stem + "-embedts-main.bin")
+        self.assertEqual(item["sha256"], API.sha(payload))
+        self.assertEqual(item["abi"], 3)
+        for payload in (self.app, application(embedts_abi=2)):
+            with self.assertRaisesRegex(ValueError, "ABI marker"):
+                API.embedts_artifact(payload, "0.3.0", stem)
 
     def test_full_install_rejects_another_table_and_wrong_system_size(self):
         rows=API.layout.parse_table(self.table)

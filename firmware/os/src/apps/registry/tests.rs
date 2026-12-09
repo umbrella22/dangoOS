@@ -244,7 +244,7 @@ fn no_lua_apps_without_a_file_system() {
 }
 
 #[test]
-fn engine_selection_routes_native_entries_and_skips_retired_bytecode() {
+fn engine_selection_routes_native_entries_and_skips_retired_formats() {
     let mut v = vfs();
     for (id, extension) in [
         ("lua", "lua"),
@@ -273,7 +273,6 @@ fn engine_selection_routes_native_entries_and_skips_retired_bytecode() {
     for (id, selected, missing) in [
         ("lua", cfg!(feature = "lua-engine"), "engine:lua"),
         ("ts", cfg!(feature = "ts-native-app"), "engine:ts"),
-        ("legacy", cfg!(feature = "ts-native-app"), "engine:ts"),
     ] {
         let entry = &registry.apps[registry.find(id).unwrap()];
         assert_eq!(entry.runnable(), selected);
@@ -287,6 +286,7 @@ fn engine_selection_routes_native_entries_and_skips_retired_bytecode() {
         );
     }
     assert!(registry.find("bytecode").is_none());
+    assert!(registry.find("legacy").is_none());
 }
 
 #[test]

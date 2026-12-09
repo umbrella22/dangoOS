@@ -5,11 +5,16 @@ use alloc::string::String;
 
 const MAGIC: &[u8; 8] = b"DGTSAOT\0";
 const HEADER: usize = 36;
-pub(super) const ABI_VERSION: u32 = 2;
+pub(super) const ABI_VERSION: u32 = 3;
+
+#[cfg(all(feature = "ts-native-app", target_os = "none"))]
+#[used]
+static EMBEDTS_IMAGE_ABI: &[u8] = b"DANGO_S31_EMBEDTS_ABI3\0";
+const _: () = assert!(ABI_VERSION == 3);
 pub const MAX_BYTES: usize = 256 * 1024;
 
 pub fn is_entry(path: &str) -> bool {
-    path.ends_with(".etapp") || path.ends_with(".s31app")
+    path.ends_with(".etapp")
 }
 
 /// Check structure and ABI before an application can be published.
@@ -126,6 +131,7 @@ mod tests {
             assert!(Image::parse(&file[..cut]).is_err());
         }
         for (at, value) in [
+            (8, 2),
             (8, ABI_VERSION + 1),
             (12, 4),
             (16, u32::MAX),

@@ -79,7 +79,7 @@ checksum = "c583acf993cf4245c4acb0a2cc2ab1f9cc097de73411bb6d3647ff6af2b1013d"
 
 [[package]]
 name = "app-host"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cc",
  "serde",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "app-pack"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "app-host",
  "fs",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "board-s31"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "boot-contract",
  "embassy-futures",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "boot-contract"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "md-5",
  "sha2 0.10.9",
@@ -1067,6 +1067,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedts-ui-rslvgl"
+version = "0.1.0"
+dependencies = [
+ "rs_lvgl_sys",
+]
+
+[[package]]
 name = "enumset"
 version = "1.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1644,7 +1651,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "fs"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cc",
 ]
@@ -2013,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "lua-engine"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "app-host",
  "cc",
@@ -2203,7 +2210,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "os"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "app-host",
  "board-s31",
@@ -2217,6 +2224,7 @@ dependencies = [
  "embassy-usb",
  "embedded-io 0.7.1",
  "embedded-io-async 0.7.0",
+ "embedts-ui-rslvgl",
  "escope-agent",
  "escope-lvgl",
  "escope-protocol",
@@ -2500,7 +2508,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "recovery"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "board-s31",
  "boot-contract",
@@ -3305,7 +3313,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice-session"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "fs",
  "serde_json",

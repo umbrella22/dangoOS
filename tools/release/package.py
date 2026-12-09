@@ -26,6 +26,8 @@ import resource_budget
 FLASH_BYTES = 0x1000000
 SYSTEM_AT = 0xE10000
 SYSTEM_BYTES = 0x1F0000
+EMBEDTS_MARKER = b"DANGO_S31_EMBEDTS_ABI"
+EMBEDTS_ABI = 3
 
 
 def sha(data):
@@ -45,6 +47,20 @@ def checked_application(data, version):
     info = validate_image(data)
     require(info["version"] == version, "application descriptor and release version differ")
     return info
+
+
+def embedts_artifact(data, version, stem):
+    info = checked_application(data, version)
+    require(data.count(EMBEDTS_MARKER) == 1
+            and EMBEDTS_MARKER + f"{EMBEDTS_ABI}\0".encode("ascii") in data,
+            "EmbedTS firmware ABI marker mismatch")
+    return {**info, "file": f"{stem}-embedts-main.bin", "abi": EMBEDTS_ABI}
+
+
+def save_image(elf, path):
+    subprocess.run(["espflash", "save-image", "--chip", "esp32s31", "--flash-size", "16mb",
+                    "--flash-mode", "dio", "--flash-freq", "40mhz", str(elf), str(path)], check=True)
+    return path.read_bytes()
 
 
 def partition_table():
@@ -170,7 +186,22 @@ def verify_fonts_pin(application, fonts):
             "firmware UI font pin differs from resource bundle; rebuild firmware from current resource inputs")
 
 
-def install_notes(tag, stem):
+def install_notes(tag, stem, embedts=False):
+    embedts_notes = f"""
+## EmbedTS ABI {EMBEDTS_ABI}
+
+从同一个 GitHub Release 下载 `{stem}-embedts-main.bin` 和 `SHA256SUMS`，核对镜像校验和。
+首次安装先按上文的 full ZIP 流程建立 S31ONE03，再通过 Recovery 安装 EmbedTS 镜像。
+在解压后的 ZIP 目录执行：
+
+```sh
+python3 tools/console.py recovery --port RUNTIME_PORT
+python3 tools/recovery.py --port RECOVERY_PORT install {stem}-embedts-main.bin --boot
+```
+
+使用对应的 EmbedTS 构建器生成 ABI {EMBEDTS_ABI} 的 `.etapp`，按原应用 ID 安装。
+Lua 内置应用和资源包供 Lua 固件使用。EmbedTS 设备通过系统更新继续接收 EmbedTS 镜像。
+""" if embedts else ""
     return f"""# dangoOS {tag} 安装与救援
 
 硬件：ESP-Mosaico V1.2 / ESP32-S31，16 MiB NOR。
@@ -227,6 +258,7 @@ python3 tools/console.py boot-status --port RUNTIME_PORT
 
 更新后检查版本 `{tag[1:]}` 和启动状态 `Ready`。主机测试与镜像校验不代替设备验收；
 本发布的设备验证范围见 `manifest.json` 的 `hardware_validation`。
+{embedts_notes}
 """.encode()
 
 
@@ -257,15 +289,10 @@ def build(args):
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="release-build-", dir=ROOT / "target") as temporary:
         temporary = Path(temporary)
-        main_path = temporary / "application.bin"
-        subprocess.run(["espflash", "save-image", "--chip", "esp32s31", "--flash-size", "16mb",
-                        "--flash-mode", "dio", "--flash-freq", "40mhz", str(args.elf), str(main_path)], check=True)
-        application = main_path.read_bytes()
-        recovery_path = temporary / "recovery.bin"
-        subprocess.run(["espflash", "save-image", "--chip", "esp32s31", "--flash-size", "16mb",
-                        "--flash-mode", "dio", "--flash-freq", "40mhz", str(args.recovery_elf), str(recovery_path)], check=True)
-        recovery = recovery_path.read_bytes()
+        application = save_image(args.elf, temporary / "application.bin")
+        recovery = save_image(args.recovery_elf, temporary / "recovery.bin")
         checked_application(application, version)
+        require(EMBEDTS_MARKER not in application, "default release image must use Lua")
         resources = resource_budget.assess(args.elf.read_bytes(), application)
         require(resources["status"] == "pass", "; ".join(resources["failures"]))
         system_dir = temporary / "system"
@@ -308,9 +335,17 @@ def build(args):
             "tools": {"rust": subprocess.check_output(["rustc", "--version"], text=True).strip(),
                       "espflash": subprocess.check_output(["espflash", "--version"], text=True).strip()},
         }
+        files = {f"{stem}-main.bin": application, f"{stem}-full.bin": full}
+        if args.embedts_elf:
+            embedts = save_image(args.embedts_elf, temporary / "embedts.bin")
+            item = embedts_artifact(embedts, version, stem)
+            budget = resource_budget.assess(args.embedts_elf.read_bytes(), embedts)
+            require(budget["status"] == "pass", "; ".join(budget["failures"]))
+            manifest["images"]["embedts"] = item
+            files[item["file"]] = embedts
+        files["manifest.json"] = json_bytes(manifest)
+        files["INSTALL.md"] = install_notes(tag, stem, bool(args.embedts_elf))
         args.out.mkdir()
-        files = {f"{stem}-main.bin": application, f"{stem}-full.bin": full,
-                 "manifest.json": json_bytes(manifest), "INSTALL.md": install_notes(tag, stem)}
         requirements = b"pyserial==3.5\nesptool==5.6.0\n"
         common = {"manifest.json": files["manifest.json"], "INSTALL.md": files["INSTALL.md"],
                   "requirements.txt": requirements, **skin_files, **bundle_files,
@@ -364,6 +399,9 @@ def verify(directory, require_clean=True):
     stem = f"dangoOS-{manifest['tag']}-esp32s31"
     expected_files = {"manifest.json", "INSTALL.md", "SHA256SUMS"} | {
         f"{stem}-{mode}.{extension}" for mode in ("main", "full") for extension in ("bin", "zip")}
+    embedts_name = f"{stem}-embedts-main.bin"
+    if "embedts" in manifest["images"]:
+        expected_files.add(embedts_name)
     require(set(files) == expected_files, "release asset inventory mismatch")
     require(re.fullmatch(r"[0-9a-f]{40}", manifest["source_commit"]), "invalid source commit")
     require((manifest["chip"], manifest["flash_bytes"], manifest["layout"]) ==
@@ -379,6 +417,12 @@ def verify(directory, require_clean=True):
             "full image size/offset mismatch")
     require(checked_application(images["main"], manifest["version"]) == manifest["application"],
             "manifest application descriptor mismatch")
+    require(EMBEDTS_MARKER not in images["main"], "default release image must use Lua")
+    if embedts_name in files:
+        payload = files[embedts_name]
+        require(embedts_artifact(payload, manifest["version"], stem) == manifest["images"]["embedts"],
+                "manifest EmbedTS image descriptor mismatch")
+        verify_fonts_pin(payload, manifest["ui_fonts"])
     if "ui_fonts" in manifest:
         verify_fonts_pin(images["main"], manifest["ui_fonts"])
     table = partition_table()
@@ -433,6 +477,7 @@ def main():
     command.add_argument("--out", type=Path, required=True)
     command.add_argument("--tag")
     command.add_argument("--elf", type=Path, default=ROOT / "target/riscv32imafc-unknown-none-elf/release/os-fw")
+    command.add_argument("--embedts-elf", type=Path, help="also package the checked EmbedTS firmware for Recovery")
     command.add_argument("--bootloader", type=Path, required=True)
     command.add_argument("--bootloader-receipt", type=Path)
     command.add_argument("--recovery-elf", type=Path, default=ROOT / "target/riscv32imafc-unknown-none-elf/release/recovery-fw")

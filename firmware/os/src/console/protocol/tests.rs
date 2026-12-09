@@ -638,7 +638,19 @@ fn push_commits_app_at_any_chunking() {
 
 #[test]
 fn invalid_native_upload_preserves_the_installed_package_and_app_data() {
-    for extension in ["etapp", "s31app"] {
+    let mut abi2 = b"DGTSAOT\0".to_vec();
+    for word in [2u32, 0, 4, 4, 0, 4, 0, 0x8067] {
+        abi2.extend(word.to_le_bytes());
+    }
+    for (extension, image, error) in [
+        (
+            "etapp",
+            b"malformed image".as_slice(),
+            "invalid S31 App image",
+        ),
+        ("etapp", abi2.as_slice(), "incompatible S31 App ABI"),
+        ("s31app", abi2.as_slice(), "bad entry"),
+    ] {
         let mut v = vfs();
         let mut session = Session::new();
         let relative = format!("scripts/main.{extension}");
@@ -654,14 +666,11 @@ fn invalid_native_upload_preserves_the_installed_package_and_app_data() {
 
         let mut upload = b"@mosaico begin hello\n".to_vec();
         upload.extend(file_cmd("launcher.json", manifest.as_bytes()));
-        upload.extend(file_cmd(&relative, b"malformed image"));
+        upload.extend(file_cmd(&relative, image));
         upload.extend_from_slice(b"@mosaico commit hello run\n");
         let effects = run(&mut v, &mut session, &upload, 7);
 
-        assert!(replies(&effects)
-            .last()
-            .unwrap()
-            .contains("invalid S31 App image"));
+        assert!(replies(&effects).last().unwrap().contains(error));
         assert!(!effects
             .iter()
             .any(|effect| matches!(effect, Effect::Reload { .. })));

@@ -78,12 +78,13 @@ python3 tools/device/console.py voice-status --port RUNTIME_PORT
 
 支持 **ESP-Mosaico V1.2 / ESP32-S31**，配备 480 × 480 AMOLED 触摸屏、16 MiB NOR 与 128 MiB NAND。左槽相机等功能需要对应扩展模块。
 
-v0.7.0 沿用 v0.5.0 引入的独立 Recovery 与单个 12 MiB 主应用分区，布局为 `S31ONE03`。**v0.4.4 及更早的 A/B 布局需要使用本版 `full.zip` 全量迁移。** 使用包前核对 `SHA256SUMS` 和布局。
+v0.8.0 沿用 v0.5.0 引入的独立 Recovery 与单个 12 MiB 主应用分区，布局为 `S31ONE03`。**v0.4.4 及更早的 A/B 布局需要使用本版 `full.zip` 全量迁移。** 使用包前核对 `SHA256SUMS` 和布局。
 
 | 安装包       | 用途                                                                                 |
 | ------------ | ------------------------------------------------------------------------------------ |
 | `*-full.zip` | 首次安装、恢复或更新系统资源。包含完整系统镜像、四套 NAND 团子、应用与字体包和安装工具。 |
 | `*-main.zip` | 采用 `S31ONE03` 的设备通过独立 Recovery 更新主应用。包含独立资源和 USB 工具。 |
+| `*-embedts-main.bin` | 采用 `S31ONE03` 的设备通过 Recovery 安装 EmbedTS ABI 3 固件。USB 命令见 ZIP 内的 `INSTALL.md`。 |
 
 首次安装：按住 BOOT，短按 RESET，再松开 BOOT，进入下载模式。在解压目录执行：
 
@@ -140,6 +141,6 @@ v0.7.0 按录音时长分配语音内存，分块播放 WAV 和保存相机 JPEG
 
 [EmbedTypescript](https://github.com/umbrella22/EmbedTypescript) 维护 Rust 构建器、SDK 和 TypeScript 应用源码。构建器生成 **EmbedTS Application（`.etapp`）**，可经 USB 更新和运行。构建、格式与兼容性见 [EmbedTS 接入](firmware/os/EMBEDTS.md)。
 
-引擎依赖在根 `Cargo.toml` 中固定到 GitHub 的完整 commit SHA，OS 与基准 runner 共用该版本，`Cargo.lock` 记录来源。构建本仓库无需相邻的 EmbedTypescript checkout；首次运行 `cargo fetch --locked` 后可离线检查。CI 直接使用锁定依赖，OS 中不安装 pnpm 或构建 TS 源码。
+EmbedTS 的 LVGL 适配器随 `vendor/embedts-ui-rslvgl` 提供。固件构建从 Cargo 锁文件解析其依赖。首次运行 `cargo fetch --locked` 后可离线检查。使用 EmbedTypescript 构建并经 USB 安装 TS 应用。
 
 私有制作资料保存在本地 `design/`，由 Git 忽略。公开界面图片位于 `docs/media/screenshots/`；其他本地 `docs/` 资料继续忽略。已有 `target/` 构建记录和发布说明中的旧路径反映记录生成时的目录。

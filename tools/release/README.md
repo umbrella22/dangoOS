@@ -29,6 +29,8 @@ python3 tools/release/package.py verify target/release-candidate --allow-dirty
 
 发布制品要求干净源码，省略 `--allow-dirty`。`package.py` 要求与当前引导源码相符的构建回执，导出并校验主应用和 Recovery，构建 system、应用包和字体包，再生成两个 ZIP、manifest、安装说明及 `SHA256SUMS`。打包器独立重建每个 NOR 区域并逐字节检查全量镜像，检查 ZIP 清单、资源格式和所有哈希。
 
+CI 还通过 `--embedts-elf target/engine-checks/ts.elf` 打包 EmbedTS 主镜像。打包器校验镜像内的 ABI 标记、链接预算及字体清单。发布包含单独的 `*-embedts-main.bin`，由 Recovery 安装。EmbedTS 固件从 `manifest.json` 的 `images.embedts` 读取无线更新，Lua 固件使用 `images.main`。
+
 `manifest.json` schema 2 记录源码提交、dirty 状态、S31ONE03、各区域偏移、引导构建来源、应用描述符、资源与链接预算。镜像 SHA256 证明传输完整性；当前制品没有发布者数字签名。`hardware_validation` 单独记录设备验收，构建成功不能替代设备启动、安装中断和数据保留证据。
 
 ## 发布流程

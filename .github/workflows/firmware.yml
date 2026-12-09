@@ -74,10 +74,11 @@ jobs:
           RELEASE_REF_NAME: ${{ github.ref_name }}
         run: |
           package_dir="$RUNNER_TEMP/firmware-release"
+          embedts_elf="target/engine-checks/ts.elf"
           if [ "$RELEASE_REF_TYPE" = tag ]; then
-            python3 tools/release/package.py build --out "$package_dir" --tag "$RELEASE_REF_NAME" --bootloader "$RUNNER_TEMP/dango-bootloader/bootloader/bootloader.bin"
+            python3 tools/release/package.py build --out "$package_dir" --tag "$RELEASE_REF_NAME" --bootloader "$RUNNER_TEMP/dango-bootloader/bootloader/bootloader.bin" --embedts-elf "$embedts_elf"
           else
-            python3 tools/release/package.py build --out "$package_dir" --bootloader "$RUNNER_TEMP/dango-bootloader/bootloader/bootloader.bin"
+            python3 tools/release/package.py build --out "$package_dir" --bootloader "$RUNNER_TEMP/dango-bootloader/bootloader/bootloader.bin" --embedts-elf "$embedts_elf"
           fi
           python3 tools/release/package.py verify "$package_dir"
       - name: Save release artifacts

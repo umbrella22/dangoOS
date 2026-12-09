@@ -13,7 +13,7 @@ path = "src/lib.rs"
 [features]
 default = ["dual-core-ui", "lua-engine"]
 lua-engine = ["dep:lua-engine"]
-ts-native-app = ["app-host/graphics", "dep:libm"]
+ts-native-app = ["app-host/graphics", "dep:embedts-ui-rslvgl", "dep:libm"]
 # Device binary only; integration tests build the host library.
 firmware = []
 # RGB888 native controls and BGR888 panel input; RGB565 remains available for A/B.
@@ -68,6 +68,7 @@ critical-section.workspace = true
 rs_lvgl.workspace = true
 rs_lvgl_ui.workspace = true
 app-host = { path = "../runtime/app-host" }
+embedts-ui-rslvgl = { path = "../../vendor/embedts-ui-rslvgl", optional = true }
 jpeg-encoder = { version = "0.7.1", default-features = false }
 lua-engine = { path = "../runtime/lua-engine", optional = true }
 fs = { path = "../storage" }

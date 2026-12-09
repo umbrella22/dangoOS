@@ -1,0 +1,254 @@
+//! Run the EmbedTS view SDK on a host-owned LVGL container.
+#![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+extern crate alloc;
+
+#[cfg(feature = "escope")]
+mod observe;
+pub mod wire;
+
+use alloc::{boxed::Box, collections::VecDeque, ffi::CString, rc::Rc, vec::Vec};
+use core::{cell::RefCell, ptr::NonNull};
+use rs_lvgl_sys as lv;
+use wire::{Change, Request, WidgetSpec};
+
+type Result<T> = core::result::Result<T, &'static str>;
+type EventQueue = Rc<RefCell<VecDeque<u8>>>;
+
+struct Click {
+    index: u8,
+    queue: EventQueue,
+}
+
+unsafe extern "C" fn clicked(event: *mut lv::lv_event_t) {
+    // LVGL holds this allocation until its owning widget is deleted.
+    let click = unsafe { &*lv::lv_event_get_user_data(event).cast::<Click>() };
+    let mut queue = click.queue.borrow_mut();
+    if queue.len() == wire::EVENTS_MAX {
+        queue.pop_front();
+    }
+    queue.push_back(click.index);
+}
+
+struct Widget {
+    object: NonNull<lv::lv_obj_t>,
+    label: NonNull<lv::lv_obj_t>,
+    #[cfg(feature = "escope")]
+    text: CString,
+    click: Option<NonNull<Click>>,
+}
+
+impl Drop for Widget {
+    fn drop(&mut self) {
+        // Delete the object before freeing the userdata retained by LVGL.
+        unsafe {
+            lv::lv_obj_delete(self.object.as_ptr());
+            if let Some(click) = self.click {
+                drop(Box::from_raw(click.as_ptr()));
+            }
+        }
+    }
+}
+
+struct Screen {
+    container: NonNull<lv::lv_obj_t>,
+    widgets: Vec<Widget>,
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.widgets.clear();
+        unsafe { lv::lv_obj_delete(self.container.as_ptr()) };
+    }
+}
+
+/// Process View requests on the host's LVGL owner thread.
+///
+/// A mounted app owns a child container and its descendants. The host owns
+/// the passed-in root and controls display refresh, theme, fonts and input.
+pub struct Adapter {
+    root: NonNull<lv::lv_obj_t>,
+    screen: Option<Screen>,
+    events: EventQueue,
+    #[cfg(feature = "escope")]
+    revision: u32,
+}
+
+impl Adapter {
+    /// # Safety
+    ///
+    /// Construct, use and drop on the LVGL thread. Keep the host root, its
+    /// display and LVGL alive throughout the adapter lifetime. The host must
+    /// allow the adapter exclusive ownership of the children it creates.
+    pub unsafe fn new(root: NonNull<lv::lv_obj_t>) -> Self {
+        Self {
+            root,
+            screen: None,
+            events: Rc::new(RefCell::new(VecDeque::new())),
+            #[cfg(feature = "escope")]
+            revision: 1,
+        }
+    }
+
+    /// Execute a binary ABI 3 View request. PollActions returns click indices
+    /// in arrival order. Successful Mount and Render return an empty reply.
+    pub fn request(&mut self, bytes: &[u8]) -> Result<Vec<u8>> {
+        match Request::decode(bytes)? {
+            Request::Mount(specs) => self.mount(specs)?,
+            Request::Render(changes) => self.render(changes)?,
+            Request::PollActions => {
+                if self.screen.is_none() {
+                    return Err("no mounted view");
+                }
+                return Ok(self.events.borrow_mut().drain(..).collect());
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    fn mount(&mut self, specs: Vec<WidgetSpec<'_>>) -> Result<()> {
+        if self.screen.is_some() {
+            return Err("a view is already mounted");
+        }
+        // Build the tree while hidden. Dropping the local screen rolls back
+        // both widgets and callbacks if any allocation or registration fails.
+        let container = NonNull::new(unsafe { lv::lv_obj_create(self.root.as_ptr()) })
+            .ok_or("could not allocate view root")?;
+        unsafe {
+            lv::lv_obj_add_flag(container.as_ptr(), lv::lv_obj_flag_t_LV_OBJ_FLAG_HIDDEN);
+            lv::lv_obj_remove_style_all(container.as_ptr());
+            lv::lv_obj_set_size(container.as_ptr(), lv::lv_pct(100), lv::lv_pct(100));
+            lv::lv_obj_remove_flag(container.as_ptr(), lv::lv_obj_flag_t_LV_OBJ_FLAG_SCROLLABLE);
+        }
+        let mut screen = Screen {
+            container,
+            widgets: Vec::with_capacity(specs.len()),
+        };
+        for (index, spec) in specs.into_iter().enumerate() {
+            screen
+                .widgets
+                .push(widget(container, index as u8, spec, &self.events)?);
+        }
+        unsafe {
+            lv::lv_obj_remove_flag(container.as_ptr(), lv::lv_obj_flag_t_LV_OBJ_FLAG_HIDDEN);
+            lv::lv_obj_update_layout(self.root.as_ptr());
+        }
+        self.screen = Some(screen);
+        self.changed();
+        Ok(())
+    }
+
+    fn render(&mut self, changes: Vec<Change<'_>>) -> Result<()> {
+        let screen = self.screen.as_mut().ok_or("no mounted view")?;
+        // Validate every target and native text value before changing the tree.
+        let texts = changes
+            .iter()
+            .map(|change| {
+                if usize::from(change.index) >= screen.widgets.len() {
+                    return Err("view update requires an owned widget");
+                }
+                change.text.map(native_text).transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (change, text) in changes.into_iter().zip(texts) {
+            let widget = &mut screen.widgets[usize::from(change.index)];
+            let object = widget.object.as_ptr();
+            unsafe {
+                if let Some([x, y]) = change.position {
+                    lv::lv_obj_set_pos(object, x, y);
+                }
+                if let Some([width, height]) = change.size {
+                    lv::lv_obj_set_size(object, width, height);
+                }
+                if let Some(text) = text {
+                    lv::lv_label_set_text(widget.label.as_ptr(), text.as_ptr());
+                    #[cfg(feature = "escope")]
+                    {
+                        widget.text = text;
+                    }
+                }
+            }
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// End the current session and clear queued clicks before reusing the root.
+    pub fn release(&mut self) {
+        if self.screen.take().is_some() {
+            self.changed();
+        }
+        self.events.borrow_mut().clear();
+    }
+
+    fn changed(&mut self) {
+        #[cfg(feature = "escope")]
+        self.layout_changed();
+    }
+}
+
+fn native_text(text: &str) -> Result<CString> {
+    CString::new(text).map_err(|_| "UI text contains a NUL")
+}
+
+fn widget(
+    parent: NonNull<lv::lv_obj_t>,
+    index: u8,
+    spec: WidgetSpec<'_>,
+    queue: &EventQueue,
+) -> Result<Widget> {
+    let text = native_text(spec.text)?;
+    // SAFETY: parent is retained by an adapter on the LVGL owner thread.
+    unsafe {
+        let object = if spec.button {
+            lv::lv_button_create(parent.as_ptr())
+        } else {
+            lv::lv_label_create(parent.as_ptr())
+        };
+        let object = NonNull::new(object).ok_or("could not allocate view widget")?;
+        let label = if spec.button {
+            let Some(label) = NonNull::new(lv::lv_label_create(object.as_ptr())) else {
+                lv::lv_obj_delete(object.as_ptr());
+                return Err("could not allocate button label");
+            };
+            lv::lv_obj_center(label.as_ptr());
+            label
+        } else {
+            object
+        };
+        let [x, y] = spec.position;
+        let [width, height] = spec.size;
+        lv::lv_obj_set_pos(object.as_ptr(), x, y);
+        lv::lv_obj_set_size(object.as_ptr(), width, height);
+        lv::lv_label_set_text(label.as_ptr(), text.as_ptr());
+
+        let mut widget = Widget {
+            object,
+            label,
+            #[cfg(feature = "escope")]
+            text,
+            click: None,
+        };
+        if spec.button {
+            let click = Box::into_raw(Box::new(Click {
+                index,
+                queue: Rc::clone(queue),
+            }));
+            widget.click = NonNull::new(click);
+            let descriptor = lv::lv_obj_add_event_cb(
+                object.as_ptr(),
+                Some(clicked),
+                lv::lv_event_code_t_LV_EVENT_CLICKED,
+                click.cast(),
+            );
+            if descriptor.is_null() {
+                return Err("could not register view click");
+            }
+        }
+        Ok(widget)
+    }
+}
+
+#[cfg(test)]
+mod tests;
