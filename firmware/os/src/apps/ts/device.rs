@@ -72,12 +72,16 @@ pub(super) static FRAME: Mutex<RefCell<Option<(u32, Publication)>>> =
 static FRAME_TAKEN: Mutex<RefCell<Option<u32>>> = Mutex::new(RefCell::new(None));
 pub(super) static FRAME_DONE: Signal<CriticalSectionRawMutex, u32> = Signal::new();
 pub(super) static SCREEN_OPEN: AtomicBool = AtomicBool::new(false);
-pub fn take_frame() -> Option<Publication> {
+/// Leave a partial publication queued if only a full overwrite can proceed.
+pub fn take_frame(full_screen_only: bool) -> Option<Publication> {
     critical_section::with(|cs| {
-        FRAME.borrow_ref_mut(cs).take().map(|(id, blits)| {
-            *FRAME_TAKEN.borrow_ref_mut(cs) = Some(id);
-            blits
-        })
+        let mut pending = FRAME.borrow_ref_mut(cs);
+        if full_screen_only && pending.as_ref()?.1.full_screen_pixels().is_none() {
+            return None;
+        }
+        let (id, frame) = pending.take()?;
+        *FRAME_TAKEN.borrow_ref_mut(cs) = Some(id);
+        Some(frame)
     })
 }
 pub fn frame_done() {

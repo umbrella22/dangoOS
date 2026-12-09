@@ -1,20 +1,34 @@
-//! Native app framebuffer and immutable snapshots for the UI task.
+//! Native app framebuffer and immutable access for the UI task.
 use super::{
     abi,
     host::{invalid, output, HostError},
 };
-use alloc::{sync::Arc, vec::Vec};
+use alloc::sync::Arc;
 use app_host::{
     esp_err,
     graphics::{Framebuffer, Rect, Rectangles},
 };
 
 pub struct Publication {
-    pub pixels: Arc<Vec<u8>>,
-    pub rectangles: Rectangles,
-    pub width: u16,
+    screen: Arc<Framebuffer>,
+    rectangles: Rectangles,
 }
-/// The view borrows a publication that retains its immutable pixel allocation.
+impl Publication {
+    pub fn full_screen_pixels(&self) -> Option<&[u8]> {
+        use crate::services::display::geometry::{HEIGHT, WIDTH};
+        let [rect] = &*self.rectangles else {
+            return None;
+        };
+        (rect.x == 0
+            && rect.y == 0
+            && rect.width == WIDTH as i32
+            && rect.height == HEIGHT as i32
+            && self.screen.width == WIDTH as u16
+            && self.screen.height == HEIGHT as u16)
+            .then(|| self.screen.pixels())
+    }
+}
+/// The view borrows the published framebuffer until the UI finishes copying.
 pub struct Blit<'a> {
     pub x0: u16,
     pub y0: u16,
@@ -33,8 +47,8 @@ impl<'a> Iterator for Blits<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let r = self.rectangles.next()?;
-        let stride = usize::from(self.frame.width) * 2;
-        let pixels = &self.frame.pixels[r.y as usize * stride + r.x as usize * 2..];
+        let stride = usize::from(self.frame.screen.width) * 2;
+        let pixels = &self.frame.screen.pixels()[r.y as usize * stride + r.x as usize * 2..];
         Some(Blit {
             x0: r.x as u16,
             y0: r.y as u16,
@@ -59,80 +73,30 @@ impl<'a> IntoIterator for &'a Publication {
 }
 #[derive(Default)]
 pub(super) struct Graphics {
-    pub(super) screen: Option<Framebuffer>,
+    pub(super) screen: Option<Arc<Framebuffer>>,
     pub(super) ui: bool,
-    publication: Option<Arc<Vec<u8>>>,
 }
 
 impl Graphics {
-    fn reserve(&self, bytes: usize) -> Result<(), HostError> {
-        const LIMIT: usize = 4 * 1024 * 1024;
-        let used = self.screen.as_ref().map_or(0, Framebuffer::bytes)
-            + self.publication.as_ref().map_or(0, |pixels| pixels.len());
-        if used.saturating_add(bytes) > LIMIT {
-            return Err(HostError::new(
-                esp_err::NO_MEM,
-                "native graphics budget exceeded",
-            ));
-        }
-        Ok(())
-    }
-
     fn screen(&mut self) -> Result<&mut Framebuffer, HostError> {
-        self.screen
+        let screen = self
+            .screen
             .as_mut()
-            .ok_or_else(|| invalid("display is closed"))
+            .ok_or_else(|| invalid("display is closed"))?;
+        Arc::get_mut(screen)
+            .ok_or_else(|| HostError::new(esp_err::INVALID_STATE, "display frame is pending"))
     }
 
-    pub(super) fn present_frame(&mut self) -> Result<Publication, HostError> {
-        let (rectangles, width, length) = {
-            let screen = self.screen()?;
-            (
-                output(screen.rectangles(false))?,
-                screen.width,
-                screen.pixels().len(),
-            )
-        };
-        if !rectangles.is_empty() {
-            let source = self.screen.as_ref().unwrap().pixels();
-            if let Some(bytes) = self
-                .publication
-                .as_mut()
-                .and_then(Arc::get_mut)
-                .filter(|bytes| bytes.len() == length)
-            {
-                let stride = usize::from(width) * 2;
-                for rect in &rectangles {
-                    let start = rect.x as usize * 2;
-                    let count = rect.width as usize * 2;
-                    for row in rect.y as usize..(rect.y + rect.height) as usize {
-                        let offset = row * stride + start;
-                        bytes[offset..offset + count]
-                            .copy_from_slice(&source[offset..offset + count]);
-                    }
-                }
-            } else {
-                // An outstanding UI consumer keeps its immutable snapshot.
-                // Allocate a new snapshot only when exclusive reuse is impossible.
-                self.reserve(length)?;
-                let mut bytes = output(app_host::graphics::buffer(length))?;
-                bytes.copy_from_slice(self.screen.as_ref().unwrap().pixels());
-                self.publication = Some(Arc::new(bytes));
-            }
-        }
-        Ok(Publication {
-            pixels: self
-                .publication
-                .clone()
-                .unwrap_or_else(|| Arc::new(Vec::new())),
+    pub(super) fn present_frame(&mut self) -> Result<Option<Publication>, HostError> {
+        let rectangles = output(self.screen()?.rectangles(false))?;
+        Ok((!rectangles.is_empty()).then(|| Publication {
+            screen: Arc::clone(self.screen.as_ref().unwrap()),
             rectangles,
-            width,
-        })
+        }))
     }
-    pub fn presented(&mut self) {
-        if let Some(s) = self.screen.as_mut() {
-            s.presented();
-        }
+    pub(super) fn presented(&mut self) -> Result<(), HostError> {
+        self.screen()?.presented();
+        Ok(())
     }
     pub fn draw(&mut self, draw: abi::Draw) -> Result<(), HostError> {
         output(
@@ -148,15 +112,20 @@ impl Graphics {
     }
 
     pub(super) fn open_screen(&mut self, width: u16, height: u16) -> Result<(), HostError> {
+        const LIMIT_BYTES: usize = 4 * 1024 * 1024;
         self.ensure_unleased()?;
-        self.reserve(usize::from(width) * usize::from(height) * 2)?;
-        self.screen = Some(output(Framebuffer::new(width, height, 1))?);
+        if usize::from(width) * usize::from(height) > LIMIT_BYTES / 2 {
+            return Err(HostError::new(
+                esp_err::NO_MEM,
+                "native graphics budget exceeded",
+            ));
+        }
+        self.screen = Some(Arc::new(output(Framebuffer::new(width, height, 1))?));
         Ok(())
     }
 
     pub(super) fn close_screen(&mut self) {
         self.screen = None;
-        self.publication = None;
     }
 
     pub(super) fn begin_frame(&mut self, clear: Option<u32>) -> Result<(), HostError> {

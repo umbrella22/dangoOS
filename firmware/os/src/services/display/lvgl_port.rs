@@ -10,11 +10,12 @@
 //! - the flush callback copies each band into a 480x480 PSRAM shadow frame
 //!   and records bounded, separate damage regions;
 //! - the UI task then hands the shadow to the plane as a [`ScreenLease`]
-//!   with those regions. While the lease lives the shadow is "busy" and the
-//!   UI task does not run `lv_timer_handler`, so LVGL never writes pixels the
-//!   panel DMA is still reading.
+//!   with those regions. LVGL rendering and partial writers wait for the
+//!   plane to release the shadow. A native app's full-screen overwrite can
+//!   use another slot while the previous one is leased. The most recently
+//!   written slot becomes the shadow for subsequent partial updates.
 //!
-//! Page slides (`hub::transition`) use a second PSRAM frame, the snapshot:
+//! Page slides (`hub::transition`) use a separate PSRAM frame, the snapshot:
 //! [`DisplayPort::snapshot`] copies the old page into it, the new page is
 //! rendered into the shadow with [`DisplayPort::render_now`], and the plane
 //! uploads bands of both through [`DisplayPort::take_slide`]. The snapshot
@@ -29,7 +30,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use super::damage::Damage;
-use board_s31::pixels::{PixelFormat, PixelSource, PANEL_FORMAT};
+use board_s31::pixels::{PixelFormat, PixelSource};
 use critical_section::Mutex;
 use rs_lvgl::sys;
 
@@ -50,10 +51,10 @@ const DRAW_ROWS: usize = 24;
 #[cfg(not(feature = "dual-core-ui"))]
 const DRAW_ROWS: usize = 48;
 
-/// Base of the PSRAM shadow frame (`FRAME_BYTES` panel-format bytes).
+/// Base of the latest PSRAM shadow (`FRAME_BYTES` panel-format bytes).
 static SHADOW: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
-/// True while a [`ScreenLease`] exists.
-static BUSY: AtomicBool = AtomicBool::new(false);
+/// One busy flag per shadow slot. Only the UI task takes leases.
+static SHADOW_BUSY: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 /// Set while a [`SnapshotLease`] exists.
 static SNAPSHOT_BUSY: AtomicBool = AtomicBool::new(false);
 /// Panel area flushed since the last [`DisplayPort::take_frame`].
@@ -139,24 +140,25 @@ pub fn set_pointer(x: i32, y: i32, pressed: bool) {
     POINTER_PENDING.store(true, Ordering::Relaxed);
 }
 
-/// Read access to the shadow frame for one upload. Dropping it lets LVGL
-/// render again.
+/// Read access to one shadow slot for the lifetime of a plane job.
 pub struct ScreenLease {
-    pixels: &'static [u8],
+    base: *const u8,
+    busy: &'static AtomicBool,
     #[cfg(all(feature = "display-metrics", target_os = "none"))]
     acquired_us: u64,
     #[cfg(all(feature = "display-metrics", target_os = "none"))]
     pub(crate) input: InputTrace,
 }
 
-// SAFETY: the shadow is written only by LVGL's flush on the UI task, and the
-// UI task does not run LVGL while a lease exists (`BUSY`).
+// SAFETY: only the UI task can write the slot, and it waits for this lease
+// to release the slot's busy flag before writing or freeing it.
 unsafe impl Send for ScreenLease {}
 
 impl ScreenLease {
-    fn new(pixels: &'static [u8]) -> Self {
+    fn new(base: *const u8, busy: &'static AtomicBool) -> Self {
         Self {
-            pixels,
+            base,
+            busy,
             #[cfg(all(feature = "display-metrics", target_os = "none"))]
             acquired_us: crate::platform::runtime::time::now_us(),
             #[cfg(all(feature = "display-metrics", target_os = "none"))]
@@ -166,11 +168,13 @@ impl ScreenLease {
         }
     }
     pub fn pixels(&self) -> PixelSource<'_> {
+        // SAFETY: the slot is initialized and reserved until this lease drops.
+        let pixels = unsafe { core::slice::from_raw_parts(self.base, FRAME_BYTES) };
         PixelSource::bytes(
-            self.pixels,
+            pixels,
             (WIDTH as u16, HEIGHT as u16),
             SHADOW_STRIDE,
-            PANEL_FORMAT,
+            LVGL_STORAGE,
         )
     }
 }
@@ -183,7 +187,7 @@ impl Drop for ScreenLease {
             self.acquired_us,
             crate::platform::runtime::time::now_us()
         );
-        BUSY.store(false, Ordering::Release);
+        self.busy.store(false, Ordering::Release);
     }
 }
 
@@ -202,7 +206,7 @@ impl SnapshotLease {
             self.pixels,
             (WIDTH as u16, HEIGHT as u16),
             SHADOW_STRIDE,
-            PANEL_FORMAT,
+            LVGL_STORAGE,
         )
     }
 }
@@ -213,7 +217,9 @@ impl Drop for SnapshotLease {
     }
 }
 
-const SHADOW_STRIDE: usize = WIDTH * PANEL_FORMAT.bytes_per_pixel();
+// Keep the renderer's byte order in PSRAM. The panel driver converts into its
+// DMA staging buffers when it packs a transfer.
+const SHADOW_STRIDE: usize = WIDTH * LVGL_STORAGE.bytes_per_pixel();
 const FRAME_BYTES: usize = SHADOW_STRIDE * HEIGHT;
 #[cfg(feature = "display-rgb888")]
 const LVGL_FORMAT: sys::lv_color_format_t = sys::lv_color_format_t_LV_COLOR_FORMAT_RGB888;
@@ -230,7 +236,8 @@ pub struct DisplayPort {
     indev: NonNull<sys::lv_indev_t>,
     // C retains only these allocations' addresses, not Rust references.
     _draw: PixelMemory,
-    shadow: PixelMemory,
+    shadows: [Option<PixelMemory>; 2],
+    shadow_index: usize,
     snapshot: Option<PixelMemory>,
 }
 
@@ -291,14 +298,29 @@ impl DisplayPort {
             display,
             indev,
             _draw: draw,
-            shadow,
+            shadows: [Some(shadow), None],
+            shadow_index: 0,
             snapshot: None,
         }
     }
 
-    /// True while the plane still reads the shadow; LVGL must not run.
+    /// True while either shadow slot is queued or in use by the plane.
     pub fn is_busy(&self) -> bool {
-        BUSY.load(Ordering::Acquire)
+        SHADOW_BUSY.iter().any(|busy| busy.load(Ordering::Acquire))
+    }
+
+    fn shadow_ptr(&self) -> *mut u8 {
+        self.shadows[self.shadow_index]
+            .as_ref()
+            .expect("active shadow allocated")
+            .as_ptr()
+    }
+
+    fn lease_shadow(&self) -> ScreenLease {
+        let busy = &SHADOW_BUSY[self.shadow_index];
+        debug_assert!(!busy.load(Ordering::Acquire));
+        busy.store(true, Ordering::Release);
+        ScreenLease::new(self.shadow_ptr(), busy)
     }
 
     /// Read a newly queued sample on the serialized UI task, without waiting
@@ -324,14 +346,7 @@ impl DisplayPort {
         if damage.is_empty() {
             return None;
         }
-        BUSY.store(true, Ordering::Release);
-
-        let base = SHADOW.load(Ordering::Acquire);
-        // SAFETY: `base` is the live `FRAME_BYTES` shadow allocation owned
-        // by `self.shadow`; LVGL does not write it while `BUSY` is set.
-        let pixels = unsafe { core::slice::from_raw_parts(base, FRAME_BYTES) };
-
-        Some((ScreenLease::new(pixels), damage))
+        Some((self.lease_shadow(), damage))
     }
 
     /// Copy the page on screen into the snapshot. Refuses (returns `false`)
@@ -341,7 +356,7 @@ impl DisplayPort {
             return false;
         }
         // Both frames are idle. The UI owns the initialized shadow, including padding.
-        let pixels = unsafe { core::slice::from_raw_parts(self.shadow.as_ptr(), FRAME_BYTES) };
+        let pixels = unsafe { core::slice::from_raw_parts(self.shadow_ptr(), FRAME_BYTES) };
         if let Some(snapshot) = &mut self.snapshot {
             unsafe {
                 snapshot
@@ -378,14 +393,10 @@ impl DisplayPort {
             return None;
         }
         let snapshot = self.snapshot.as_ref()?;
-        BUSY.store(true, Ordering::Release);
         SNAPSHOT_BUSY.store(true, Ordering::Release);
-        // SAFETY: as in `take_frame`; the snapshot is not rewritten while the
-        // lease exists.
-        let screen =
-            unsafe { core::slice::from_raw_parts(SHADOW.load(Ordering::Acquire), FRAME_BYTES) };
+        // SAFETY: the snapshot is not rewritten while the lease exists.
         let old = unsafe { core::slice::from_raw_parts(snapshot.as_ptr(), FRAME_BYTES) };
-        Some((ScreenLease::new(screen), SnapshotLease { pixels: old }))
+        Some((self.lease_shadow(), SnapshotLease { pixels: old }))
     }
 
     /// Hand the whole shadow to the plane (the last frame of a slide).
@@ -393,12 +404,8 @@ impl DisplayPort {
         if self.is_busy() {
             return None;
         }
-        critical_section::with(|cs| DAMAGE.borrow(cs).set(Damage::new()));
-        BUSY.store(true, Ordering::Release);
-        // SAFETY: as in `take_frame`.
-        let pixels =
-            unsafe { core::slice::from_raw_parts(SHADOW.load(Ordering::Acquire), FRAME_BYTES) };
-        Some((ScreenLease::new(pixels), Damage::full()))
+        self.discard_damage();
+        Some((self.lease_shadow(), Damage::full()))
     }
 
     /// Forget a press LVGL has not seen yet (touches during a slide).
@@ -415,6 +422,54 @@ impl DisplayPort {
 }
 
 impl DisplayPort {
+    /// The UI task alone acquires leases, so an available slot stays free
+    /// until it submits another job.
+    #[cfg(feature = "ts-native-app")]
+    pub(crate) fn can_write_full_frame(&self) -> bool {
+        let spare = 1 - self.shadow_index;
+        !SHADOW_BUSY[self.shadow_index].load(Ordering::Acquire)
+            || (self.shadows[spare].is_some() && !SHADOW_BUSY[spare].load(Ordering::Acquire))
+    }
+
+    /// Overwrite a complete shadow with a native app's RGB565 pixels and
+    /// reserve the result for the plane. Call only when a slot is available.
+    #[cfg(feature = "ts-native-app")]
+    pub(crate) fn write_full_frame(&mut self, pixels: &[u8]) -> (ScreenLease, Damage) {
+        let source = PixelSource::bytes(
+            pixels,
+            (WIDTH as u16, HEIGHT as u16),
+            WIDTH * 2,
+            PixelFormat::Rgb565Le,
+        );
+        let spare = 1 - self.shadow_index;
+        if SHADOW_BUSY[self.shadow_index].load(Ordering::Acquire) {
+            assert!(!SHADOW_BUSY[spare].load(Ordering::Acquire));
+            let buffer = self.shadows[spare]
+                .as_ref()
+                .expect("spare shadow available");
+            self.shadow_index = spare;
+            SHADOW.store(buffer.as_ptr(), Ordering::Release);
+        } else if self.shadows[spare].is_none() {
+            // Allocate only for direct-screen native apps. If PSRAM is tight,
+            // full frames can still proceed serially in the original slot.
+            self.shadows[spare] = PixelMemory::try_new(FRAME_BYTES, true);
+        }
+        // SAFETY: the selected slot is idle and the entire frame is written.
+        unsafe { copy_to_shadow(self.shadow_ptr(), source, (0, 0), super::damage::FULL) };
+        self.discard_damage();
+        (self.lease_shadow(), Damage::full())
+    }
+
+    /// Release the extra allocation when the app gives up the screen. Keep
+    /// the latest pixels for LVGL or the next page's transition snapshot.
+    #[cfg(feature = "ts-native-app")]
+    pub(crate) fn discard_spare_shadow(&mut self) {
+        let spare = 1 - self.shadow_index;
+        if !SHADOW_BUSY[spare].load(Ordering::Acquire) {
+            self.shadows[spare] = None;
+        }
+    }
+
     /// Encode a rectangle of little-endian RGB565 pixels into the shadow and add it to the
     /// damage, as LVGL's flush does. Used by Lua apps, which draw into their
     /// own framebuffer. Refuses (returns `false`) while the plane reads the
@@ -447,16 +502,20 @@ impl DisplayPort {
             stride,
             PixelFormat::Rgb565Le,
         );
-        copy_to_shadow(
-            source,
-            (x0, y0),
-            DirtyRect {
-                x0: 0,
-                y0: 0,
-                x1: (x1 - x0 - 1) as u16,
-                y1: (y1 - y0 - 1) as u16,
-            },
-        );
+        // SAFETY: the UI owns the latest shadow and the clipped area fits.
+        unsafe {
+            copy_to_shadow(
+                self.shadow_ptr(),
+                source,
+                (x0, y0),
+                DirtyRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: (x1 - x0 - 1) as u16,
+                    y1: (y1 - y0 - 1) as u16,
+                },
+            );
+        }
         add_damage(DirtyRect {
             x0: x0 as u16,
             y0: y0 as u16,
@@ -467,13 +526,30 @@ impl DisplayPort {
     }
 }
 
-/// Encode source rows once at the LVGL/Lua boundary into panel-ready storage.
-fn copy_to_shadow(source: PixelSource<'_>, at: (usize, usize), area: DirtyRect) {
-    debug_assert!(!BUSY.load(Ordering::Acquire));
-    let shadow = SHADOW.load(Ordering::Acquire);
-    let row_bytes = area.width() * PANEL_FORMAT.bytes_per_pixel();
+/// Copy source rows into the shadow format. The caller must own the
+/// destination slot exclusively and the rectangle at `at` must fit in it.
+unsafe fn copy_to_shadow(
+    shadow: *mut u8,
+    source: PixelSource<'_>,
+    at: (usize, usize),
+    area: DirtyRect,
+) {
+    let pixel_bytes = LVGL_STORAGE.bytes_per_pixel();
+    let row_bytes = area.width() * pixel_bytes;
+    if row_bytes == SHADOW_STRIDE {
+        debug_assert_eq!(at.0, 0);
+        // SAFETY: full rows are consecutive and fit in the caller's slot.
+        let output = unsafe {
+            core::slice::from_raw_parts_mut(
+                shadow.add(at.1 * SHADOW_STRIDE),
+                row_bytes * area.height(),
+            )
+        };
+        source.pack(area, LVGL_STORAGE, output);
+        return;
+    }
     for row in 0..area.height() {
-        let offset = (at.1 + row) * SHADOW_STRIDE + at.0 * PANEL_FORMAT.bytes_per_pixel();
+        let offset = (at.1 + row) * SHADOW_STRIDE + at.0 * pixel_bytes;
         // SAFETY: UI-only copy, no live lease, destination is inside the frame.
         let output = unsafe { core::slice::from_raw_parts_mut(shadow.add(offset), row_bytes) };
         source.pack(
@@ -482,7 +558,7 @@ fn copy_to_shadow(source: PixelSource<'_>, at: (usize, usize), area: DirtyRect) 
                 y1: area.y0 + row as u16,
                 ..area
             },
-            PANEL_FORMAT,
+            LVGL_STORAGE,
             output,
         );
     }
@@ -537,16 +613,21 @@ unsafe extern "C" fn flush(
             let bytes = unsafe { core::slice::from_raw_parts(pixels, length) };
             let source =
                 PixelSource::bytes(bytes, (width as u16, height as u16), stride, LVGL_STORAGE);
-            copy_to_shadow(
-                source,
-                (x1 as usize, y1 as usize),
-                DirtyRect {
-                    x0: (x1 - area.x1) as u16,
-                    y0: (y1 - area.y1) as u16,
-                    x1: (x2 - area.x1) as u16,
-                    y1: (y2 - area.y1) as u16,
-                },
-            );
+            debug_assert!(SHADOW_BUSY.iter().all(|busy| !busy.load(Ordering::Acquire)));
+            // SAFETY: the UI only refreshes LVGL with both shadows idle.
+            unsafe {
+                copy_to_shadow(
+                    shadow,
+                    source,
+                    (x1 as usize, y1 as usize),
+                    DirtyRect {
+                        x0: (x1 - area.x1) as u16,
+                        y0: (y1 - area.y1) as u16,
+                        x1: (x2 - area.x1) as u16,
+                        y1: (y2 - area.y1) as u16,
+                    },
+                );
+            }
             let rect = DirtyRect {
                 x0: x1 as u16,
                 y0: y1 as u16,
@@ -604,6 +685,7 @@ unsafe extern "C" fn read_pointer(_indev: *mut sys::lv_indev_t, data: *mut sys::
 mod tests {
     use super::*;
     use crate::services::display::{damage::FULL, simulator::MemoryPanel};
+    use board_s31::pixels::PANEL_FORMAT;
 
     fn native(run: impl FnOnce(&mut DisplayPort)) {
         let _lock = crate::test_support::lock();
@@ -787,6 +869,64 @@ mod tests {
             }
             assert!(panel.matches(lease.pixels()));
             assert_eq!(lease.pixels().rgb888_at(240, 240), actual);
+        });
+    }
+
+    #[cfg(feature = "ts-native-app")]
+    #[test]
+    fn full_script_frames_overlap_and_local_damage_uses_the_latest_shadow() {
+        native(|port| {
+            let frame = |pixel: u16| pixel.to_le_bytes().repeat(WIDTH * HEIGHT);
+            let red = frame(0xf800);
+            let green = frame(0x07e0);
+            let blue = frame(0x001f);
+            let white = 0xffffu16.to_le_bytes();
+
+            let (first, damage) = port.write_full_frame(&red);
+            assert!(damage.is_full());
+            assert!(port.can_write_full_frame());
+            let (second, damage) = port.write_full_frame(&green);
+            assert!(damage.is_full());
+            assert_ne!(first.base, second.base);
+            assert_eq!(first.pixels().rgb888_at(0, 0), [255, 0, 0]);
+            assert_eq!(second.pixels().rgb888_at(0, 0), [0, 255, 0]);
+            assert!(!port.can_write_full_frame());
+            assert!(!port.snapshot());
+            port.discard_spare_shadow();
+            assert_eq!(first.pixels().rgb888_at(479, 479), [255, 0, 0]);
+            drop(first);
+            assert!(port.can_write_full_frame());
+            assert!(!unsafe { port.write_rect((1, 1, 2, 2), white.as_ptr(), 2) });
+            let mut panel = MemoryPanel::new((480, 480), PANEL_FORMAT);
+            panel.upload(FULL, FULL, second.pixels());
+            drop(second);
+
+            assert!(unsafe { port.write_rect((1, 1, 2, 2), white.as_ptr(), 2) });
+            let (local, damage) = port.take_frame().unwrap();
+            assert_eq!(damage.pixels(), 8);
+            for region in damage.regions() {
+                panel.upload(*region, *region, local.pixels());
+            }
+            assert_eq!(panel.pixels().rgb888_at(1, 1), [255, 255, 255]);
+            assert_eq!(panel.pixels().rgb888_at(0, 0), [0, 255, 0]);
+            assert_eq!(panel.pixels().rgb888_at(3, 1), [0, 255, 0]);
+            assert!(panel.matches(local.pixels()));
+
+            let (latest, damage) = port.write_full_frame(&blue);
+            assert!(damage.is_full());
+            assert_eq!(local.pixels().rgb888_at(1, 1), [255, 255, 255]);
+            drop((local, latest));
+            port.discard_spare_shadow();
+            assert!(port.shadows[1 - port.shadow_index].is_none());
+            assert!(port.take_frame().is_none());
+            assert!(port.snapshot());
+
+            port.render_now();
+            let (new, old) = port.take_slide().unwrap();
+            assert_eq!(old.pixels().rgb888_at(1, 1), [0, 0, 255]);
+            assert_eq!(old.pixels().rgb888_at(479, 479), [0, 0, 255]);
+            drop((new, old));
+            assert!(!port.is_busy());
         });
     }
 

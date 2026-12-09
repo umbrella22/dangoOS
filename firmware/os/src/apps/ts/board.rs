@@ -64,14 +64,28 @@ impl<'a> Board<'a> {
     }
 
     pub(super) async fn present(&self) -> Result<bool, HostError> {
+        #[cfg(feature = "display-metrics")]
+        let started = clock_us();
         let frame = self.graphics.borrow_mut().present_frame()?;
-        let changed = !frame.rectangles.is_empty();
-        if changed {
+        let changed = frame.is_some();
+        if let Some(frame) = frame {
+            #[cfg(feature = "display-metrics")]
+            let queued = clock_us();
             let id = NEXT_FRAME.fetch_add(1, Ordering::Relaxed);
             publish_frame(id, frame);
             while FRAME_DONE.wait().await != id {}
+            #[cfg(feature = "display-metrics")]
+            {
+                let end = clock_us();
+                log::info!(
+                    "display.present end={} prepare={} wait={}",
+                    end,
+                    queued.saturating_sub(started),
+                    end.saturating_sub(queued)
+                );
+            }
         }
-        self.graphics.borrow_mut().presented();
+        self.graphics.borrow_mut().presented()?;
         if changed && self.first_frame.replace(false) {
             log::info!(
                 "app first-frame id={} engine=native us={}",

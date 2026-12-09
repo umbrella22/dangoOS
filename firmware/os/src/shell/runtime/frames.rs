@@ -62,6 +62,11 @@ impl Frames {
         if let Err(error) = ui.tick(elapsed_ms) {
             warn!("ui_task: Ui::tick rejected: {error}");
         }
+        let script_screen = is_lua_page(app.page()) && lua::screen_open();
+        #[cfg(feature = "ts-native-app")]
+        if !script_screen {
+            port.discard_spare_shadow();
+        }
         if app.page() == Page::Home {
             if let Some(canvas) = control.take_frame() {
                 #[cfg(feature = "display-metrics")]
@@ -84,32 +89,59 @@ impl Frames {
             }
         } else if self.slide != Slide::Idle {
             self.slide = step_slide(self.slide, ui, app, port, plane, now_ms);
-        } else if is_lua_page(app.page()) && lua::screen_open() {
+        } else if script_screen {
             // The script owns the screen: copy its presented frame into the
             // shadow and upload the damage; LVGL stays paused.
-            if !port.is_busy() {
-                if let Some(blits) = lua::take_frame() {
+            let idle = !port.is_busy();
+            #[cfg(feature = "ts-native-app")]
+            let blits = if idle || port.can_write_full_frame() {
+                lua::take_frame(!idle)
+            } else {
+                None
+            };
+            #[cfg(not(feature = "ts-native-app"))]
+            let blits = if idle { lua::take_frame() } else { None };
+            let frame = if let Some(blits) = blits {
+                #[cfg(all(feature = "display-metrics", feature = "ts-native-app"))]
+                let copy_started = now_us();
+                #[cfg(feature = "ts-native-app")]
+                let frame = blits
+                    .full_screen_pixels()
+                    .map(|pixels| port.write_full_frame(pixels));
+                #[cfg(not(feature = "ts-native-app"))]
+                let frame = None;
+                if frame.is_none() {
                     for b in &blits {
-                        // SAFETY: the script's framebuffer stays untouched
-                        // until `frame_done` below (it waits for it).
+                        // SAFETY: the app is suspended and the publication
+                        // keeps the framebuffer readable through this copy.
                         unsafe {
                             port.write_rect((b.x0, b.y0, b.x1, b.y1), b.pixels, b.stride);
                         }
                     }
-                    lua::frame_done();
                 }
-                if let Some((screen, damage)) = port.take_frame() {
-                    plane.submit(PlaneJob {
-                        shutdown_low_battery: false,
-                        shutdown_sleep: false,
-                        canvas: Frame::Screen(screen),
-                        size: (WIDTH as u16, HEIGHT as u16),
-                        at: Some((0, 0)),
-                        damage: Some(damage),
-                        clear_outside: false,
-                        urgent: false,
-                    });
+                #[cfg(all(feature = "display-metrics", feature = "ts-native-app"))]
+                {
+                    let end = now_us();
+                    info!("display.blit end={} us={}", end, end - copy_started);
                 }
+                // Return the framebuffer borrow before waking its writer.
+                drop(blits);
+                lua::frame_done();
+                frame
+            } else {
+                None
+            };
+            if let Some((screen, damage)) = frame.or_else(|| port.take_frame()) {
+                plane.submit(PlaneJob {
+                    shutdown_low_battery: false,
+                    shutdown_sleep: false,
+                    canvas: Frame::Screen(screen),
+                    size: (WIDTH as u16, HEIGHT as u16),
+                    at: Some((0, 0)),
+                    damage: Some(damage),
+                    clear_outside: false,
+                    urgent: false,
+                });
             }
         } else if !port.is_busy() {
             let skin_feedback_on_frame = self.skin_loading_rendered;
