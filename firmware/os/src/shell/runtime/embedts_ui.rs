@@ -49,10 +49,6 @@ impl Service {
         self.screen.is_some()
     }
 
-    pub fn has_pending(&self) -> bool {
-        false
-    }
-
     pub fn release(&mut self) {
         self.screen = None;
     }
@@ -95,8 +91,6 @@ impl Service {
 pub fn execute(service: &mut Service, command: Vec<u8>) {
     script::complete_lvgl(service.request(&command).map_err(String::from));
 }
-
-pub fn resume(_: &mut Service) {}
 
 pub fn release(service: &mut Service) {
     service.release();

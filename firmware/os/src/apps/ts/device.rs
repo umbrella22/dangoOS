@@ -1,7 +1,7 @@
 //! Native foreground task, with frame and LVGL acknowledgements from the UI task.
 use super::{graphics::Publication, native};
-use crate::apps::registry::LuaApp;
-use alloc::{string::String, vec::Vec};
+use crate::apps::registry::NativeApp;
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::{
     alloc::{GlobalAlloc, Layout},
     cell::RefCell,
@@ -25,13 +25,14 @@ pub(super) fn clock_us() -> u64 {
         .as_micros()
 }
 
-static START: Signal<CriticalSectionRawMutex, LuaApp> = Signal::new();
+static START: Signal<CriticalSectionRawMutex, NativeApp> = Signal::new();
 static STOP: AtomicBool = AtomicBool::new(false);
 static MANAGEMENT: AtomicBool = AtomicBool::new(false);
 static STATE: AtomicU8 = AtomicU8::new(0);
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-pub fn start(app: LuaApp) {
+pub fn start(app: NativeApp) {
     if !MANAGEMENT.load(Ordering::Acquire) {
+        super::input::reset();
         STOP.store(false, Ordering::Release);
         START.signal(app);
         WAKE.signal(());
@@ -39,6 +40,7 @@ pub fn start(app: LuaApp) {
 }
 pub fn stop() {
     STOP.store(true, Ordering::Release);
+    super::input::reset();
     START.reset();
     critical_section::with(|cs| FRAME.borrow_ref_mut(cs).take());
     LVGL_RELEASE.store(true, Ordering::Release);
@@ -92,8 +94,9 @@ pub fn frame_done() {
 pub fn screen_open() -> bool {
     SCREEN_OPEN.load(Ordering::Acquire)
 }
-// The native ABI handles pointer input through LVGL.
-pub fn set_pointer(_: i32, _: i32, _: bool) {}
+pub fn set_pointer(x: i32, y: i32, pressed: bool) {
+    super::input::update(x, y, pressed);
+}
 pub(super) fn publish_frame(id: u32, frame: Publication) {
     FRAME_DONE.reset();
     critical_section::with(|cs| *FRAME.borrow_ref_mut(cs) = Some((id, frame)));
@@ -188,22 +191,26 @@ pub async fn app_task() {
 }
 
 pub(super) async fn read_package(
-    app: &LuaApp,
+    app: &NativeApp,
     data_root: String,
-    limit: usize,
-) -> Result<Vec<u8>, String> {
+) -> Result<Cow<'static, [u8]>, String> {
     let id = app.id.clone();
+    let builtin = crate::apps::registry::entry_bytes(app);
     let entry = app.entry.clone();
     crate::platform::runtime::executors::services::run(move || {
         ::fs::global::with(|vfs| {
             crate::apps::lifecycle::uninstall::ensure_ready(vfs, &id)
                 .map_err(|_| ::fs::Errno::BUSY)?;
-            let meta = vfs.stat(&entry)?;
-            if meta.kind != ::fs::Kind::File || meta.size as usize > limit {
-                return Err(::fs::Errno::INVAL);
-            }
             vfs.create_dir_all(&data_root)?;
-            vfs.read_file_exact(&entry, meta.size as usize)
+            if let Some(bytes) = builtin {
+                return Ok(Cow::Borrowed(bytes));
+            }
+            crate::apps::registry::read_native(vfs, &entry)
+                .map(Cow::Owned)
+                .map_err(|error| {
+                    log::warn!("apps: {error}");
+                    ::fs::Errno::INVAL
+                })
         })
     })
     .await

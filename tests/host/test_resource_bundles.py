@@ -28,13 +28,16 @@ def fonts_fixture(root):
     return report
 
 
-def app_fixture(root, engine="lua"):
+APP_IMAGE = b"DGTSAOT\0\x03\0\0\0" + b"\0" * 24 + b"\x67\x80\0\0"
+
+
+def app_fixture(root, identity="example"):
     (root / "payload/scripts").mkdir(parents=True)
-    entry = "scripts/main.etapp" if engine == "ts" else "scripts/main.lua"
-    manifest = {"schema_version": 1, "id": "example", "entry": entry}
+    entry = "scripts/main.etapp"
+    manifest = {"schema_version": 1, "id": identity, "entry": entry}
     (root / "payload/launcher.json").write_text(json.dumps(manifest))
-    (root / "payload" / entry).write_bytes(b"\0\xfftransport fixture" if engine == "ts" else b"return 42")
-    report = {"schema": 1, "kind": "embedts-application" if engine == "ts" else "dango-lua-application", "id": "example",
+    (root / "payload" / entry).write_bytes(APP_IMAGE)
+    report = {"schema": 1, "kind": "embedts-application", "id": identity,
               "files": BUNDLES.inventory(root / "payload"), "documentation": {}}
     (root / "bundle.json").write_text(json.dumps(report))
     return report
@@ -56,17 +59,17 @@ class ResourceBundlesTests(unittest.TestCase):
     def test_application_inventory_checks_changed_and_extra_payloads(self):
         app_fixture(self.root)
         self.assertEqual(BUNDLES.application(self.root)["id"], "example")
-        (self.root / "payload/scripts/main.lua").write_text("return 43")
+        (self.root / "payload/scripts/main.etapp").write_text("return 43")
         with self.assertRaisesRegex(ValueError, "inventory"):
             BUNDLES.application(self.root)
 
     def test_ts_transport_preserves_binary_bytes_and_rejects_engine_mismatch(self):
-        report = app_fixture(self.root, "ts")
+        report = app_fixture(self.root)
         self.assertEqual(BUNDLES.application(self.root), report)
-        self.assertEqual((self.root / "payload/scripts/main.etapp").read_bytes(), b"\0\xfftransport fixture")
+        self.assertEqual((self.root / "payload/scripts/main.etapp").read_bytes(), APP_IMAGE)
         report["kind"] = "dango-lua-application"
         (self.root / "bundle.json").write_text(json.dumps(report))
-        with self.assertRaisesRegex(ValueError, "engine kind"):
+        with self.assertRaisesRegex(ValueError, "unsupported application bundle"):
             BUNDLES.application(self.root)
 
     def test_release_rejects_stale_firmware_pin_even_when_resource_files_match_catalog(self):
@@ -124,7 +127,7 @@ class ResourceBundlesTests(unittest.TestCase):
         (self.root / "manifest.json").write_text(json.dumps(manifest))
         checksum(self.root)
         self.assertEqual(INSTALL.validate_bundle(self.root), manifest)
-        (self.root / "applications/example/payload/scripts/main.lua").write_text("return 100")
+        (self.root / "applications/example/payload/scripts/main.etapp").write_text("return 100")
         checksum(self.root)
         with patch.object(sys, "argv", ["install.py", "--bundle", str(self.root), "--port", "RUN"]), \
                 patch.object(INSTALL, "connect") as connect, patch.object(sys, "stderr"), self.assertRaises(SystemExit):

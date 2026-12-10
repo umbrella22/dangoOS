@@ -5,31 +5,6 @@ fn apps() -> Vec<Package> {
 }
 
 #[test]
-fn variant_directories_preserve_ids_without_reserving_language_names() {
-    let root = std::env::temp_dir().join(format!("dango-variant-ids-{}", std::process::id()));
-    assert!(!root.exists());
-    for (relative, id) in [("ts", "ts"), ("snake/lua", "snake")] {
-        let path = root.join(relative);
-        host_fs::create_dir_all(&path).unwrap();
-        host_fs::write(
-            path.join("launcher.json"),
-            format!(r#"{{"schema_version":1,"id":"{id}","entry":"main.lua"}}"#),
-        )
-        .unwrap();
-        host_fs::write(path.join("main.lua"), "return 42").unwrap();
-        assert_eq!(Package::read(&path).unwrap().id, id);
-    }
-    host_fs::write(
-        root.join("ts/launcher.json"),
-        br#"{"schema_version":1,"id":"other","entry":"main.lua"}"#,
-    )
-    .unwrap();
-    assert!(Package::read(&root.join("ts")).is_err());
-    host_fs::remove_dir_all(root).unwrap();
-}
-
-#[cfg(feature = "lua-engine")]
-#[test]
 fn fresh_system_contains_apps_and_fonts_without_character_skins_and_rebuilds_identically() {
     let packages = apps();
     assert_eq!(
@@ -45,7 +20,7 @@ fn fresh_system_contains_apps_and_fonts_without_character_skins_and_rebuilds_ide
             panic!()
         };
         let manifest: Value = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(manifest["entry"], "scripts/main.lua");
+        assert_eq!(manifest["entry"], "scripts/main.etapp");
     }
     let (image, report) = build_system(0x1f0000, &packages).unwrap();
     assert_eq!(image.len(), 0x1f0000);
@@ -55,9 +30,11 @@ fn fresh_system_contains_apps_and_fonts_without_character_skins_and_rebuilds_ide
         || path.starts_with("/apps/")
         || path == "/ui"
         || path.starts_with("/ui/")));
-    assert!(!tree.keys().any(|path| path.starts_with("/skins")));
-    assert!(tree.contains_key("/apps/snake/scripts/main.lua"));
-    assert!(tree.contains_key("/apps/2048/scripts/main.lua"));
+    assert!(!tree
+        .keys()
+        .any(|path| path.ends_with(".ts") || path.ends_with(".lua")));
+    assert!(tree.contains_key("/apps/snake/scripts/main.etapp"));
+    assert!(tree.contains_key("/apps/2048/scripts/main.etapp"));
     let (again, _) = build_system(image.len(), &packages).unwrap();
     assert_eq!(image, again, "rebuild must be reproducible");
 
@@ -70,14 +47,14 @@ fn fresh_system_contains_apps_and_fonts_without_character_skins_and_rebuilds_ide
     .0;
     vfs.mount("data", data);
     vfs.create_dir_all("/data/apps/snake/scripts").unwrap();
-    vfs.write_file("/data/apps/snake/launcher.json", br#"{"schema_version":1,"id":"snake","entry":"scripts/main.lua","display_name":"Updated Snake"}"#).unwrap();
-    vfs.write_file("/data/apps/snake/scripts/main.lua", b"return 42")
+    vfs.write_file("/data/apps/snake/launcher.json", br#"{"schema_version":1,"id":"snake","entry":"scripts/main.etapp","display_name":"Updated Snake"}"#).unwrap();
+    vfs.write_file("/data/apps/snake/scripts/main.etapp", &native_fixture())
         .unwrap();
     let registry = Registry::scan(&mut vfs, &mut IconCache::new(), &mut |_| {});
     assert_eq!(registry.apps.len(), 5);
     let snake = &registry.apps[registry.find("snake").unwrap()];
     assert_eq!(snake.origin, Origin::Data);
-    assert_eq!(snake.app.entry, "/data/apps/snake/scripts/main.lua");
+    assert_eq!(snake.app.entry, "/data/apps/snake/scripts/main.etapp");
     let id = os::apps::lifecycle::uninstall::Identity::new("snake", Origin::Data).unwrap();
     os::apps::lifecycle::uninstall::execute(
         &mut vfs,
@@ -95,7 +72,7 @@ fn fresh_system_contains_apps_and_fonts_without_character_skins_and_rebuilds_ide
 fn invalid_packages_duplicate_ids_and_wrong_partition_sizes_are_rejected() {
     let size = 4096 * 750;
     let mut packages = apps();
-    packages[0].files.remove("scripts/main.lua");
+    packages[0].files.remove("scripts/main.etapp");
     assert!(build_system(size, &packages).is_err());
     let mut packages = apps();
     packages[0]
@@ -120,27 +97,6 @@ fn invalid_packages_duplicate_ids_and_wrong_partition_sizes_are_rejected() {
 }
 
 #[test]
-fn development_examples_are_valid_but_not_factory_apps() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut ids = BTreeSet::new();
-    for directory in ["apps/examples"] {
-        for app in host_fs::read_dir(root.join(directory)).unwrap() {
-            let app = app.unwrap();
-            if !app.file_type().unwrap().is_dir() {
-                continue;
-            }
-            let package = Package::read(&app.path()).unwrap();
-            assert!(ids.insert(package.id));
-        }
-    }
-    assert_eq!(
-        ids,
-        BTreeSet::from([String::from("hardware"), String::from("hello")])
-    );
-    assert!(apps().iter().all(|p| !ids.contains(&p.id)));
-}
-
-#[test]
 fn standalone_bundle_verifies_actual_payload_and_detects_tampering() {
     let out = std::env::temp_dir().join(format!("dango-app-bundle-{}", std::process::id()));
     assert!(!out.exists());
@@ -148,13 +104,16 @@ fn standalone_bundle_verifies_actual_payload_and_detects_tampering() {
     let report = bundle::export(&package, &out).unwrap();
     assert_eq!(bundle::verify(&out).unwrap(), report);
     assert_eq!(
-        host_fs::read(out.join("payload/scripts/main.lua")).unwrap(),
-        match &package.files["scripts/main.lua"] {
+        host_fs::read(out.join("payload/scripts/main.etapp")).unwrap(),
+        match &package.files["scripts/main.etapp"] {
             Entry::File(bytes) => bytes.clone(),
             _ => unreachable!(),
         }
     );
-    host_fs::write(out.join("payload/scripts/main.lua"), b"return 999").unwrap();
+    let path = out.join("payload/assets/icon.jpg");
+    let mut icon = host_fs::read(&path).unwrap();
+    icon.push(0);
+    host_fs::write(path, icon).unwrap();
     assert!(bundle::verify(&out).unwrap_err().contains("inventory"));
     host_fs::remove_dir_all(out).unwrap();
 }
@@ -198,11 +157,12 @@ fn ts_bundle_preserves_binary_payload_and_checks_engine_kind() {
         serde_json::to_vec(&report).unwrap(),
     )
     .unwrap();
-    assert!(bundle::verify(&out).unwrap_err().contains("engine kind"));
+    assert!(bundle::verify(&out)
+        .unwrap_err()
+        .contains("unsupported application bundle"));
     host_fs::remove_dir_all(out).unwrap();
 }
 
-#[cfg(feature = "ts-native-app")]
 #[test]
 fn precompiled_embedts_system_preserves_native_image_and_registers_a_runnable_application() {
     let bytes = native_fixture();

@@ -54,9 +54,9 @@ const FIXED_ROWS: usize = 2;
 /// Height of the scrolling grid when there are more rows.
 const GRID_H: i16 = 330;
 
-/// Reconciler key of a Lua app's tile or page: a hash of its id, so a
+/// Reconciler key of an EmbedTS app's tile or page: a hash of its id, so a
 /// rescan that moves the app keeps its widgets.
-pub fn lua_key(id: &str) -> Key {
+pub fn external_key(id: &str) -> Key {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for b in id.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
@@ -68,7 +68,7 @@ pub fn lua_key(id: &str) -> Key {
 enum TileFace<'a> {
     Symbol(&'static str, Color),
     Icon(&'a Arc<crate::apps::registry::Icon>),
-    /// A Lua app without an icon: the first letter of its name.
+    /// An EmbedTS app without an icon: the first letter of its name.
     Letter(String, Color),
 }
 
@@ -106,9 +106,11 @@ fn tile(
         .scrollable(false)
         .clickable(true)
         .on_event(move |event| match event {
-            rs_lvgl_ui::Event::ShortClicked => {
-                Some(identity.map(AppMsg::OpenLua).unwrap_or(AppMsg::Open(app)))
-            }
+            rs_lvgl_ui::Event::ShortClicked => Some(
+                identity
+                    .map(AppMsg::OpenExternal)
+                    .unwrap_or(AppMsg::Open(app)),
+            ),
             rs_lvgl_ui::Event::LongPressed => identity.map(AppMsg::ManageAsk),
             rs_lvgl_ui::Event::PressLost | rs_lvgl_ui::Event::ScrollBegin => {
                 Some(AppMsg::ManageCancel)
@@ -159,11 +161,11 @@ pub fn launcher(registry: &Registry) -> View<AppMsg> {
             ),
         };
         tiles.push(tile(
-            lua_key(&entry.app.id),
-            AppId::Lua(i as u8),
+            external_key(&entry.app.id),
+            AppId::External(i as u8),
             face,
             &entry.title,
-            !entry.runnable(),
+            false,
             crate::apps::lifecycle::uninstall::Identity::new(&entry.app.id, entry.origin),
         ));
     }

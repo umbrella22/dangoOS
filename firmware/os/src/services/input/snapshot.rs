@@ -211,7 +211,7 @@ mod tests {
     }
 }
 
-/// Lua hardware snapshot is separate from UI display units: raw BMI270 counts,
+/// Application hardware snapshot is separate from UI display units: raw BMI270 counts,
 /// compensated BMM150 microteslas, and BQ27220 electrical measurements.
 /// Producers fill this in their own task; consumers only copy it.
 pub use app_host::{ButtonEdge, HardwareSnapshot};

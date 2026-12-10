@@ -1,4 +1,4 @@
-//! Application image frames; formats and bilinear rounding match Lua image.
+//! Application image frames and bilinear scaling.
 use crate::{esp_err, graphics::buffer};
 use alloc::vec::Vec;
 pub const FILE_MAX: usize = 4 * 1024 * 1024;

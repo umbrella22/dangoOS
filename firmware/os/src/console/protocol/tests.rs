@@ -26,8 +26,8 @@ fn file_cmd(rel: &str, data: &[u8]) -> Vec<u8> {
 }
 
 const MANIFEST_TEXT: &str =
-    r#"{"schema_version":1,"id":"hello","entry":"scripts/main.lua","display_name":"Hi"}"#;
-const MAIN: &[u8] = b"local x = 1\nreturn x\n";
+    r#"{"schema_version":1,"id":"hello","entry":"scripts/main.etapp","display_name":"Hi"}"#;
+const MAIN: &[u8] = crate::apps::ts::image::TEST_IMAGE;
 
 #[cfg(feature = "display-metrics")]
 #[test]
@@ -116,7 +116,7 @@ fn voice_configuration_crc_validation_and_atomic_commit_preserve_previous_creden
 fn push_stream(run: bool) -> Vec<u8> {
     let mut s = b"noise from a terminal\n@mosaico hello\r\n@mosaico begin hello\n".to_vec();
     s.extend(file_cmd("launcher.json", MANIFEST_TEXT.as_bytes()));
-    s.extend(file_cmd("scripts/main.lua", MAIN));
+    s.extend(file_cmd("scripts/main.etapp", MAIN));
     s.extend(file_cmd("empty.txt", b""));
     s.extend_from_slice(if run {
         b"@mosaico commit hello run\n"
@@ -612,8 +612,8 @@ fn push_commits_app_at_any_chunking() {
                 "@ok begin hello",
                 "@ok ready launcher.json",
                 "@ok file launcher.json",
-                "@ok ready scripts/main.lua",
-                "@ok file scripts/main.lua",
+                "@ok ready scripts/main.etapp",
+                "@ok file scripts/main.etapp",
                 "@ok ready empty.txt",
                 "@ok file empty.txt",
                 "@ok commit hello"
@@ -624,14 +624,13 @@ fn push_commits_app_at_any_chunking() {
             run: Some("hello".into())
         }));
         assert_eq!(
-            v.read_file("/data/apps/hello/scripts/main.lua").unwrap(),
+            v.read_file("/data/apps/hello/scripts/main.etapp").unwrap(),
             MAIN
         );
         assert_eq!(v.read_file("/data/apps/hello/empty.txt").unwrap(), b"");
         assert!(v.stat(STAGING).is_err(), "staging is cleaned up");
         let reg = Registry::scan(&mut v, &mut IconCache::new(), &mut |_| {});
         let i = reg.find("hello").expect("listed");
-        assert_eq!(reg.apps[i].runnable(), cfg!(feature = "lua-engine"));
         assert_eq!(reg.apps[i].title, "Hi");
     }
 }
@@ -684,7 +683,7 @@ fn bytecode_upload_is_rejected_before_replacing_an_installed_app() {
     let mut v = vfs();
     let mut session = Session::new();
     run(&mut v, &mut session, &push_stream(false), 512);
-    let installed = "/data/apps/hello/scripts/main.lua";
+    let installed = "/data/apps/hello/scripts/main.etapp";
     let before = v.read_file(installed).unwrap();
     let mut upload = b"@mosaico begin hello\n".to_vec();
     upload.extend(file_cmd(
@@ -819,7 +818,7 @@ fn bad_crc_and_paths_are_rejected() {
     let mut sess = Session::new();
     let mut s = b"@mosaico file a.lua 1 0\n@mosaico begin hello\n".to_vec();
     s.extend_from_slice(
-        format!("@mosaico file scripts/main.lua {} 12345678\n", MAIN.len()).as_bytes(),
+        format!("@mosaico file scripts/main.etapp {} 12345678\n", MAIN.len()).as_bytes(),
     );
     s.extend_from_slice(MAIN);
     for bad in [
@@ -832,11 +831,11 @@ fn bad_crc_and_paths_are_rejected() {
     let r = replies(&run(&mut v, &mut sess, &s, 5));
     assert!(r[0].starts_with("@err file before begin"), "{r:?}");
     assert_eq!(r[1], "@ok begin hello");
-    assert_eq!(r[2], "@ok ready scripts/main.lua");
+    assert_eq!(r[2], "@ok ready scripts/main.etapp");
     let r = &r[1..];
     assert!(r[2].contains("crc"), "{r:?}");
     assert!(v
-        .stat("/data/apps/.incoming/hello/scripts/main.lua")
+        .stat("/data/apps/.incoming/hello/scripts/main.etapp")
         .is_err());
     // "sp ace" splits into four words and is a bad command.
     assert!(r[3..10].iter().all(|t| t.starts_with("@err")), "{r:?}");

@@ -42,7 +42,7 @@ pub enum BalanceFace {
     Weary,
 }
 
-/// One continuous pose, independent of the Lua/TS expression owner.
+/// One continuous pose, independent of the active expression.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BalanceVisual {
     pub active: bool,

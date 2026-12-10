@@ -44,11 +44,6 @@ fn summarize(regions: impl Iterator<Item = Region>, requested: u32) -> HeapInfo 
 }
 
 #[cfg(target_os = "none")]
-pub fn snapshot(requested: u32) -> HeapInfo {
-    summarize_stats(&esp_alloc::HEAP.stats(), requested)
-}
-
-#[cfg(target_os = "none")]
 pub fn internal_and_external() -> (HeapInfo, HeapInfo) {
     let stats = esp_alloc::HEAP.stats();
     (

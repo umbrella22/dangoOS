@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "2048",
-  "entry": "scripts/main.lua",
+  "entry": "scripts/main.ts",
   "display_name": "2048",
   "args": {
     "run_time_ms": 0

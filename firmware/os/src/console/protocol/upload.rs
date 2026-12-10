@@ -219,21 +219,7 @@ impl Session {
         let text = registry::read_text(vfs, &format!("{staged}/{MANIFEST}"), MANIFEST_MAX_BYTES)?;
         let m = registry::parse_manifest(&text, id)?;
         let entry = format!("{staged}/{}", m.entry);
-        match vfs.stat(&entry) {
-            Ok(meta) if meta.kind == Kind::File => {
-                if crate::apps::ts::image::is_entry(&entry) {
-                    use crate::apps::ts::image::{validate, MAX_BYTES};
-                    if meta.size as usize > MAX_BYTES {
-                        return Err("S31 App image exceeds its size limit".into());
-                    }
-                    let bytes = vfs
-                        .read_file_exact(&entry, meta.size as usize)
-                        .map_err(|error| format!("S31 App read: {error}"))?;
-                    validate(&bytes)?;
-                }
-            }
-            _ => return Err(format!("entry {} missing", m.entry)),
-        }
+        registry::read_native(vfs, &entry)?;
         let target = format!("{DATA_APPS}/{id}");
         match vfs.remove_tree(&target) {
             Ok(()) | Err(Errno::NOENT) => {}

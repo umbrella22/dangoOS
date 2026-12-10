@@ -413,7 +413,7 @@ mod tests {
             include_str!("../../pages/timer.rs"),
             include_str!("../../pages/camera.rs"),
             include_str!("../../pages/voice.rs"),
-            include_str!("../../pages/lua.rs"),
+            include_str!("../../pages/external.rs"),
             include_str!("../../pages/low_battery.rs"),
             include_str!("../../components/page.rs"),
             include_str!("../../pages/settings/update.rs"),

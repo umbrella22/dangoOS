@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "hardware",
-  "entry": "scripts/main.lua",
+  "entry": "scripts/main.ts",
   "display_name": "Hardware Probe",
   "args": {
     "outputs": false,

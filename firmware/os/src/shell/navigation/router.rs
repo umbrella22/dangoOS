@@ -88,14 +88,14 @@ impl Router {
             Page::App(AppId::Timer) => Route::Timer,
             Page::App(AppId::Camera) => Route::Camera,
             Page::App(AppId::Voice) => Route::Voice,
-            Page::App(AppId::Lua(index)) => registry
+            Page::App(AppId::External(index)) => registry
                 .apps
                 .get(index as usize)
                 .and_then(|entry| {
                     crate::apps::lifecycle::uninstall::Identity::new(&entry.app.id, entry.origin)
                 })
-                .map(Route::Lua)
-                .unwrap_or(Route::UnavailableLua),
+                .map(Route::External)
+                .unwrap_or(Route::UnavailableExternal),
         }
     }
 }

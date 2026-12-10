@@ -12,7 +12,7 @@ pub enum AppMsg {
     Next,
     /// A launcher tile was tapped.
     Open(AppId),
-    OpenLua(Identity),
+    OpenExternal(Identity),
     ManageAsk(Identity),
     ManageCancel,
     ManageConfirm,

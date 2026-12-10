@@ -220,16 +220,16 @@ fn a_tap_anywhere_on_a_launcher_tile_opens_its_app() {
     let mut app = MosaicoApp::new(Rc::clone(&control), Rc::clone(&splash));
     fn system_apps() -> Registry {
         use {
-            crate::apps::registry::AppEntry, crate::apps::registry::LuaApp,
+            crate::apps::registry::AppEntry, crate::apps::registry::NativeApp,
             crate::apps::registry::Origin,
         };
         Registry {
             apps: ["2048", "snake"]
                 .into_iter()
                 .map(|id| AppEntry {
-                    app: LuaApp {
+                    app: NativeApp {
                         id: id.into(),
-                        entry: alloc::format!("/system/apps/{id}/scripts/main.lua"),
+                        entry: alloc::format!("/system/apps/{id}/scripts/main.etapp"),
                         args_json: "{}".into(),
                     },
                     title: id.into(),
@@ -237,7 +237,6 @@ fn a_tap_anywhere_on_a_launcher_tile_opens_its_app() {
                     origin: Origin::System,
                     dir: alloc::format!("/system/apps/{id}"),
                     icon: None,
-                    missing: Vec::new(),
                 })
                 .collect(),
         }
@@ -253,8 +252,8 @@ fn a_tap_anywhere_on_a_launcher_tile_opens_its_app() {
         (240, 140, AppId::Sensors),
         (376, 140, AppId::Timer),
         (104, 298, AppId::Camera),
-        (240, 298, AppId::Lua(0)),
-        (376, 298, AppId::Lua(1)),
+        (240, 298, AppId::External(0)),
+        (376, 298, AppId::External(1)),
     ];
     for (x, icon_y, id) in tiles {
         for y in [icon_y, icon_y + 72] {

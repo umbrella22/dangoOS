@@ -1,7 +1,7 @@
 //! Navigation contracts across registry replacement, editing and terminal state.
 use os::apps::{
     lifecycle::uninstall::Identity,
-    registry::{AppEntry, LuaApp, Origin, Registry},
+    registry::{AppEntry, NativeApp, Origin, Registry},
 };
 use os::shell::{
     navigation::{
@@ -15,9 +15,9 @@ use rs_lvgl_ui::App;
 
 fn entry(id: &str, origin: Origin) -> AppEntry {
     AppEntry {
-        app: LuaApp {
+        app: NativeApp {
             id: id.into(),
-            entry: format!("/system/apps/{id}/main.lua"),
+            entry: format!("/system/apps/{id}/main.etapp"),
             args_json: "{}".into(),
         },
         title: id.into(),
@@ -25,7 +25,6 @@ fn entry(id: &str, origin: Origin) -> AppEntry {
         origin,
         dir: format!("/system/apps/{id}"),
         icon: None,
-        missing: Vec::new(),
     }
 }
 fn app() -> MosaicoApp {
@@ -33,27 +32,27 @@ fn app() -> MosaicoApp {
 }
 
 #[test]
-fn open_lua_follows_its_identity_through_reorder_removal_and_restoration() {
+fn open_app_follows_its_identity_through_reorder_removal_and_restoration() {
     let mut app = app();
     app.set_registry(Registry {
         apps: vec![entry("alpha", Origin::System), entry("beta", Origin::Data)],
     });
-    app.go(Page::App(AppId::Lua(1)));
+    app.go(Page::App(AppId::External(1)));
     let route = app.route();
     app.set_registry(Registry {
         apps: vec![entry("beta", Origin::Data), entry("alpha", Origin::System)],
     });
     assert_eq!(app.route(), route);
-    assert_eq!(app.page(), Page::App(AppId::Lua(0)));
-    assert_eq!(app.lua_entry(app.page()).unwrap().app.id, "beta");
+    assert_eq!(app.page(), Page::App(AppId::External(0)));
+    assert_eq!(app.external_entry(app.page()).unwrap().app.id, "beta");
     app.set_registry(Registry {
         apps: vec![entry("alpha", Origin::System)],
     });
-    assert!(app.lua_entry(app.page()).is_none());
+    assert!(app.external_entry(app.page()).is_none());
     app.set_registry(Registry {
         apps: vec![entry("alpha", Origin::System), entry("beta", Origin::Data)],
     });
-    assert_eq!(app.lua_entry(app.page()).unwrap().app.id, "beta");
+    assert_eq!(app.external_entry(app.page()).unwrap().app.id, "beta");
 }
 
 #[test]
@@ -74,12 +73,12 @@ fn confirmation_precedes_parent_navigation_and_changed_sources_require_a_new_act
     });
     app.update(AppMsg::ManageConfirm);
     assert!(app.take_management().is_none());
-    app.update(AppMsg::OpenLua(identity));
+    app.update(AppMsg::OpenExternal(identity));
     assert_eq!(app.page(), Page::Launcher);
-    app.update(AppMsg::OpenLua(
+    app.update(AppMsg::OpenExternal(
         Identity::new("alpha", Origin::Data).unwrap(),
     ));
-    assert!(matches!(app.route(), Route::Lua(_)));
+    assert!(matches!(app.route(), Route::External(_)));
 }
 
 #[test]

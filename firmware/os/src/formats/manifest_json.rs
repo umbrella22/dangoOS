@@ -1,6 +1,6 @@
 //! A small JSON reader for `launcher.json` manifests (RFC 8259). Objects
 //! keep their members in order; every value remembers its source span so
-//! `args` can be handed to Lua as the original text.
+//! `args` can be handed to the app as the original text.
 
 use alloc::{string::String, vec::Vec};
 

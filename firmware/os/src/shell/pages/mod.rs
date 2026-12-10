@@ -5,9 +5,9 @@ use crate::shell::model::Hub;
 use crate::shell::navigation::route::AppId;
 use rs_lvgl_ui::View;
 pub mod camera;
+mod external;
 pub mod launcher;
 pub mod low_battery;
-pub mod lua;
 pub mod sensors;
 pub mod settings;
 pub mod timer;
@@ -24,6 +24,6 @@ pub fn app(hub: &Hub, registry: &Registry, app: AppId) -> View<AppMsg> {
         AppId::Timer => timer::timer(hub),
         AppId::Voice => voice::view(&Default::default()),
         AppId::Camera => camera::camera(hub.camera),
-        AppId::Lua(i) => lua::lua_app(registry.apps.get(i as usize)),
+        AppId::External(i) => external::app(registry.apps.get(i as usize)),
     }
 }

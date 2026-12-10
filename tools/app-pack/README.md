@@ -1,9 +1,6 @@
 # app-pack
 
-从仓库应用源码创建新的 LittleFS system 镜像。工具在主机内存中格式化新文件系统，
-写入指定应用根目录下的全部应用；输出目录必须尚不存在。默认应用集由 `apps/`
-决定，当前为 snake、2048、dino、flappy、photo，入口位于 `apps/<分类>/<id>/scripts/main.lua`。
-TS 应用由外部 EmbedTypescript 构建为 `.etapp` 应用树。
+从 ABI 3 应用包创建新的 LittleFS system 镜像。工具使用指定目录下的已编译 `.etapp`、清单和资源。仓库内置应用的 `.ts` 清单自动转换为同路径的 `.etapp`，TypeScript 源文件留在源码树。输出目录必须尚不存在。
 
 在仓库根目录执行：
 
@@ -16,13 +13,9 @@ cargo run -p app-pack --offline -- extract /absolute/system.bin /absolute/new-ex
 # 可独立传输的单个应用包、完整应用集和字体资源
 cargo run -p app-pack --offline -- bundle apps/builtin/games/snake target/snake-bundle
 cargo run -p app-pack --offline -- verify-bundle target/snake-bundle
-cargo run -p app-pack --offline -- bundles apps target/application-bundles
+cargo run -p app-pack --offline -- bundles apps/builtin target/application-bundles
 cargo run -p app-pack --offline -- fonts target/ui-fonts
 cargo test -p app-pack --offline
-# TS 应用先生成原生应用，输出目录必须尚不存在
-(cd ../EmbedTypescript && python3 scripts/build_examples.py target/apps)
-cargo run -p app-pack --offline -- bundles ../EmbedTypescript/target/apps target/application-bundles-ts
-cargo run -p app-pack --no-default-features --features ts-native-app --offline -- system ../EmbedTypescript/target/apps target/system-ts --size 2031616
 ```
 
 `system` 输出 `system.bin`、`file-tree-report.json` 和 `application-docs/<id>/`。
@@ -30,10 +23,8 @@ cargo run -p app-pack --no-default-features --features ts-native-app --offline -
 文件写入 `/apps/<id>/`。角色皮肤全部独立安装到 NAND，system 不包含 `/skins`。
 固件内置一张狐狸团子虚影与问号，在缺少角色资源时显示。完整 UI 字体写入 `/ui/fonts-<SHA256>.bin`，
 字体数据和 recovery 子集由同一份 MFNT 输入生成，固件只接受构建时固定的哈希。照片、存档、开发示例和设备探针不进入 system 分区。
-源码中新增一个分类下的有效应用后，下一次打包会自动将其加入应用集。
 
-工具重新只读挂载输出，逐项比较文件树，校验全部应用的注册、System 来源、模块依赖
-和图标解码。报告记录完整文件清单、大小、SHA-256、空闲块数和应用资料哈希。
+工具重新只读挂载输出，逐项比较文件树，校验全部应用的注册、System 来源、ABI 及原生映像布局和图标解码。报告记录完整文件清单、大小、SHA-256、空闲块数和应用资料哈希。
 相同应用输入及分区大小产生逐字节相同的镜像。分区容量不足时明确报出失败路径。
 
 `extract` 读取既有 LittleFS 镜像，写入新的主机目录并核对文件字节；输入不被修改。
@@ -46,7 +37,7 @@ cargo run -p app-pack --no-default-features --features ts-native-app --offline -
 `placeholder` 是内置虚影的保留 ID，不能用资源包覆盖。
 
 应用正常运行的存储根为 `/data/appdata/<id>`；USB 下载更新写入 `/data/apps/<id>`，
-同 ID 下载版优先于 system 版本。删除下载版后显示 system 版本，清数据保留应用本体。
+有效的同 ID 下载版覆盖内置版本。删除下载版后恢复内置版本，清数据保留应用本体。
 固件只按当前 ID 扫描文件系统，不执行旧应用 ID 或数据目录迁移。
 
 镜像构建与设备写入分开执行。分区大小必须与目标设备的实际分区表一致；主机验证结果
@@ -64,6 +55,4 @@ python3 tools/device/console.py fonts-push target/ui-fonts --port RUNTIME_PORT
 
 应用上传使用现有 Data 应用暂存/提交协议。字体上传在设备端核对完整 SHA-256 和四份
 MFNT 的表与像素边界，再按内容地址原子提交，重启时加载；不删除旧哈希资源。
-原生 Rust 代码由 Cargo 静态链接，应用包不承载可动态执行的原生二进制。
-
-`system` 会在所选引擎的注册表中验证镜像应用可运行。打包器默认选择 Lua；TS system 镜像使用 `--no-default-features --features ts-native-app`。`check` 与独立 bundle 校验两种入口格式，不调用编译器。
+应用包携带 S31 可执行的 `.etapp`。`check`、`bundle` 和 `system` 使用固件的清单与映像校验。

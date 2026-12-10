@@ -1,7 +1,5 @@
 //! The running main image confirms health and hands installation to Recovery.
 use crate::platform::storage::nor::{self as storage, BootFlash};
-#[cfg(feature = "lua-engine")]
-use alloc::boxed::Box;
 use alloc::{format, string::String};
 use boot_contract::{Record, State};
 use core::{
@@ -61,38 +59,6 @@ pub fn early_boot() {
         _ => log::error!("boot: running main lacks an eligible boot record"),
     }
 }
-#[cfg(feature = "lua-engine")]
-struct HealthHost;
-#[cfg(feature = "lua-engine")]
-impl lua_engine::Host for HealthHost {
-    fn print(&mut self, _: &[u8]) {}
-}
-#[cfg(feature = "lua-engine")]
-fn exercise_vm() -> bool {
-    let Ok(mut vm) = lua_engine::Vm::new(
-        Box::new(HealthHost),
-        lua_engine::Limits {
-            memory_bytes: 128 * 1024,
-            ..Default::default()
-        },
-        &crate::apps::runtime::PSRAM,
-        0x424f4f54,
-    ) else {
-        return false;
-    };
-    vm.set_callback_budget(20, 100_000);
-    if vm
-        .load(
-            "boot-selftest",
-            b"assert(2+2==4); assert(require('json').decode('{\"ok\":true}').ok)",
-        )
-        .is_err()
-    {
-        return false;
-    }
-    matches!(vm.resume(), lua_engine::Step::Done)
-}
-#[cfg(feature = "ts-native-app")]
 fn exercise_vm() -> bool {
     crate::apps::runtime::selftest()
 }

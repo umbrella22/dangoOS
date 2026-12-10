@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "snake",
-  "entry": "scripts/main.lua",
+  "entry": "scripts/main.ts",
   "display_name": "贪吃蛇",
   "args": {},
   "order": 20,

@@ -62,8 +62,7 @@ impl Frames {
         if let Err(error) = ui.tick(elapsed_ms) {
             warn!("ui_task: Ui::tick rejected: {error}");
         }
-        let script_screen = is_lua_page(app.page()) && lua::screen_open();
-        #[cfg(feature = "ts-native-app")]
+        let script_screen = is_external_page(app.page()) && foreground::screen_open();
         if !script_screen {
             port.discard_spare_shadow();
         }
@@ -93,23 +92,17 @@ impl Frames {
             // The script owns the screen: copy its presented frame into the
             // shadow and upload the damage; LVGL stays paused.
             let idle = !port.is_busy();
-            #[cfg(feature = "ts-native-app")]
             let blits = if idle || port.can_write_full_frame() {
-                lua::take_frame(!idle)
+                foreground::take_frame(!idle)
             } else {
                 None
             };
-            #[cfg(not(feature = "ts-native-app"))]
-            let blits = if idle { lua::take_frame() } else { None };
             let frame = if let Some(blits) = blits {
-                #[cfg(all(feature = "display-metrics", feature = "ts-native-app"))]
+                #[cfg(feature = "display-metrics")]
                 let copy_started = now_us();
-                #[cfg(feature = "ts-native-app")]
                 let frame = blits
                     .full_screen_pixels()
                     .map(|pixels| port.write_full_frame(pixels));
-                #[cfg(not(feature = "ts-native-app"))]
-                let frame = None;
                 if frame.is_none() {
                     for b in &blits {
                         // SAFETY: the app is suspended and the publication
@@ -119,14 +112,14 @@ impl Frames {
                         }
                     }
                 }
-                #[cfg(all(feature = "display-metrics", feature = "ts-native-app"))]
+                #[cfg(feature = "display-metrics")]
                 {
                     let end = now_us();
                     info!("display.blit end={} us={}", end, end - copy_started);
                 }
                 // Return the framebuffer borrow before waking its writer.
                 drop(blits);
-                lua::frame_done();
+                foreground::frame_done();
                 frame
             } else {
                 None
@@ -236,7 +229,7 @@ impl Frames {
                 if skin_feedback_on_frame {
                     self.skin_loading_frame_submitted = true;
                 }
-                // This is the ordinary LVGL busy-state frame, never a Lua
+                // This is the LVGL busy-state frame; no foreground app
                 // or transition frame. Its lease must finish before deletion.
                 if pending_management && app.page() == Page::Launcher {
                     self.management_frame_submitted = true;

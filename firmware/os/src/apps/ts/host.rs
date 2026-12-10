@@ -40,6 +40,33 @@ pub(super) fn count(args: &[Value], n: usize) -> Result<(), HostError> {
 pub(super) fn text(value: &Value) -> Result<&str, HostError> {
     value.as_str().ok_or_else(|| invalid("string required"))
 }
+
+pub(super) fn unsigned_integer(value: &Value) -> Option<u32> {
+    // JSON allows whole numbers in either integer or decimal notation.
+    let number = value.as_f64()?;
+    let integer = number as u32;
+    (number == f64::from(integer)).then_some(integer)
+}
+
+pub(super) fn button_pressed(hardware: &app_host::HardwareSnapshot, pin: u32) -> bool {
+    match pin {
+        7 => hardware.onboard.ready != 0 && hardware.onboard.pressed[0] != 0,
+        61 => hardware.onboard.ready != 0 && hardware.onboard.pressed[1] != 0,
+        _ if hardware.valid & (1 << 6) != 0 => hardware
+            .button_pins
+            .iter()
+            .position(|&gpio| u32::try_from(gpio) == Ok(pin))
+            .is_some_and(|key| hardware.button_pressed[key] != 0),
+        _ => false,
+    }
+}
+
+pub(super) fn rgb_argument(value: &Value) -> Option<u32> {
+    ["r", "g", "b"].into_iter().try_fold(0, |rgb, component| {
+        let channel = value[component].as_f64()? as u8;
+        Some((rgb << 8) | u32::from(channel))
+    })
+}
 #[cfg(target_os = "none")]
 pub(super) fn output<T>(result: Result<T, i32>) -> Result<T, HostError> {
     result.map_err(|code| HostError::new(code, "service rejected output request"))
@@ -157,6 +184,52 @@ pub(super) fn storage(
 mod tests {
     use super::*;
     use alloc::boxed::Box;
+
+    #[test]
+    fn native_number_accepts_integral_json_numbers_in_u32_range() {
+        let args = arguments(r#"[8,8.0,8e0,4294967295.0,8.125,-1.0,4294967296.0,"8"]"#).unwrap();
+        assert_eq!(
+            args.iter().map(unsigned_integer).collect::<Vec<_>>(),
+            [
+                Some(8),
+                Some(8),
+                Some(8),
+                Some(u32::MAX),
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn gpio_reads_only_sampled_onboard_and_slot_keys() {
+        let mut snapshot = app_host::HardwareSnapshot {
+            button_pins: [10, 11],
+            button_pressed: [1, 0],
+            ..Default::default()
+        };
+        snapshot.onboard.pressed = [0, 1];
+        assert!(!button_pressed(&snapshot, 10));
+        assert!(!button_pressed(&snapshot, 61));
+        snapshot.valid |= 1 << 6;
+        snapshot.onboard.ready = 1;
+        assert!(button_pressed(&snapshot, 10));
+        assert!(!button_pressed(&snapshot, 11));
+        assert!(!button_pressed(&snapshot, 7));
+        assert!(button_pressed(&snapshot, 61));
+        assert!(!button_pressed(&snapshot, 25));
+    }
+
+    #[test]
+    fn rgb_argument_packs_legacy_color_channels() {
+        assert_eq!(
+            rgb_argument(&json!({"r": 280.5, "g": 43.5, "b": -7.0})),
+            Some(0xff2b00)
+        );
+        assert_eq!(rgb_argument(&json!({"r": 20, "g": 40})), None);
+    }
 
     fn storage_call(
         vfs: &mut fs::Vfs,

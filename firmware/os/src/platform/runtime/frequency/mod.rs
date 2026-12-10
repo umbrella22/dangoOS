@@ -100,7 +100,7 @@ impl Policy {
 /// Predict the cost of the next synchronous work window at 160 MHz. This is
 /// a conservative wall-time estimate, not a CPU-utilization measurement:
 /// preemption and memory stalls remain included. Idle waits are never added.
-/// Accumulate Lua slices until a real wait; finish each actual raster frame.
+/// Accumulate application work and finish each actual raster frame.
 pub struct WorkBudget {
     budget_us: u64,
     work_us: u64,
@@ -258,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn short_lua_slices_accumulate_until_a_real_wait() {
+    fn short_app_slices_accumulate_until_a_real_wait() {
         let mut budget = WorkBudget::new(8000);
         for _ in 0..7 {
             budget.record(1000, Frequency::Economy);

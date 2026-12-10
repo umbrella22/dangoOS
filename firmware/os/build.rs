@@ -1,4 +1,6 @@
 //! Keep the S31 slot budget in this repository, separate from Cargo caches.
+#[path = "build/apps.rs"]
+mod apps;
 #[path = "build/fonts.rs"]
 mod fonts;
 fn main() {
@@ -10,6 +12,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build/fonts.rs");
     fonts::generate();
+    apps::generate();
     println!("cargo:rerun-if-env-changed=DANGO_EMBEDSCOPE_BUILD_ID");
     if std::env::var_os("CARGO_FEATURE_EMBEDSCOPE").is_some() {
         scope_build_id();

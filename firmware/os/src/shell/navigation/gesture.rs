@@ -17,7 +17,7 @@ use crate::companion::behavior::personality::PointerSample;
 /// Touches that start at or below this row belong to the bottom band. The fox
 /// canvas ends at row 424, so the band is below the fox on the home page.
 pub const BOTTOM_BAND_Y: i32 = 420;
-/// The bottom band on full-screen pages (Lua apps), whose content reaches the
+/// The bottom band on full-screen pages (full-screen EmbedTS apps), whose content reaches the
 /// bottom edge: 2048 is played with swipes that often start below row 420.
 pub const FULL_SCREEN_BOTTOM_BAND_Y: i32 = 452;
 /// Touches that start at or left of this column belong to the left band.

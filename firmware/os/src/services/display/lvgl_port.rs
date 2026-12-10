@@ -424,7 +424,6 @@ impl DisplayPort {
 impl DisplayPort {
     /// The UI task alone acquires leases, so an available slot stays free
     /// until it submits another job.
-    #[cfg(feature = "ts-native-app")]
     pub(crate) fn can_write_full_frame(&self) -> bool {
         let spare = 1 - self.shadow_index;
         !SHADOW_BUSY[self.shadow_index].load(Ordering::Acquire)
@@ -433,7 +432,6 @@ impl DisplayPort {
 
     /// Overwrite a complete shadow with a native app's RGB565 pixels and
     /// reserve the result for the plane. Call only when a slot is available.
-    #[cfg(feature = "ts-native-app")]
     pub(crate) fn write_full_frame(&mut self, pixels: &[u8]) -> (ScreenLease, Damage) {
         let source = PixelSource::bytes(
             pixels,
@@ -462,7 +460,6 @@ impl DisplayPort {
 
     /// Release the extra allocation when the app gives up the screen. Keep
     /// the latest pixels for LVGL or the next page's transition snapshot.
-    #[cfg(feature = "ts-native-app")]
     pub(crate) fn discard_spare_shadow(&mut self) {
         let spare = 1 - self.shadow_index;
         if !SHADOW_BUSY[spare].load(Ordering::Acquire) {
@@ -471,7 +468,7 @@ impl DisplayPort {
     }
 
     /// Encode a rectangle of little-endian RGB565 pixels into the shadow and add it to the
-    /// damage, as LVGL's flush does. Used by Lua apps, which draw into their
+    /// damage, as LVGL's flush does. Used by EmbedTS apps, which draw into their
     /// own framebuffer. Refuses (returns `false`) while the plane reads the
     /// shadow. Bounds are exclusive and must lie inside the screen.
     ///
@@ -872,7 +869,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "ts-native-app")]
     #[test]
     fn full_script_frames_overlap_and_local_damage_uses_the_latest_shadow() {
         native(|port| {

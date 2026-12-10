@@ -2019,17 +2019,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lua-engine"
-version = "0.8.0"
-dependencies = [
- "app-host",
- "cc",
- "critical-section",
- "fs",
- "serde_json",
-]
-
-[[package]]
 name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2244,7 +2233,6 @@ dependencies = [
  "jpeg-encoder",
  "libm",
  "log",
- "lua-engine",
  "md-5",
  "miniz_oxide 0.9.1",
  "png",
@@ -2254,6 +2242,7 @@ dependencies = [
  "rtos-trace",
  "rustls",
  "rustls-rustcrypto",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "static_cell",

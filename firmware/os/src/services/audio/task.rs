@@ -43,7 +43,38 @@ struct Request {
     format: Format,
     source: Source,
 }
+struct Tone {
+    frequency: u32,
+    total: u32,
+    at: u32,
+    phase: u32,
+}
+
+impl Tone {
+    const RATE: u32 = 16_000;
+
+    fn fill(&mut self, out: &mut [u8]) -> (usize, bool) {
+        let mut count = 0;
+        for stereo in out
+            .chunks_exact_mut(4)
+            .take((self.total - self.at) as usize)
+        {
+            // Ramp both ends to avoid clicks. The existing output path applies
+            // the user volume, mute and speaker ceiling.
+            let envelope = self.at.min(self.total - self.at - 1).min(80) as i16;
+            let sample = if self.phase < Self::RATE / 2 { 85 } else { -85 } * envelope;
+            stereo[..2].copy_from_slice(&sample.to_le_bytes());
+            stereo[2..].copy_from_slice(&sample.to_le_bytes());
+            self.at += 1;
+            self.phase = (self.phase + self.frequency) % Self::RATE;
+            count += 4;
+        }
+        (count, self.at == self.total)
+    }
+}
+
 enum Source {
+    Tone(Tone),
     Voice {
         id: u32,
         filter: crate::services::voice::capture::Downsample,
@@ -72,6 +103,7 @@ impl Request {
             Source::Record { data, .. } => {
                 DONE.signal(result.and_then(|()| wav::finish_recording(self.format, data)))
             }
+            Source::Tone(_) => PENDING.store(false, Ordering::Release),
             Source::Wave(audio) => {
                 DONE.signal(result.and_then(|()| audio.result()).map(|()| Vec::new()))
             }
@@ -106,6 +138,38 @@ pub fn start_speech(playback: Arc<super::speech::Playback>) -> Result<(), &'stat
     }
     Ok(())
 }
+/// Enqueue a short game effect without taking over another audio stream.
+pub fn play_tone(frequency: u32, ms: u32) -> bool {
+    if !(100..=4000).contains(&frequency)
+        || !(10..=250).contains(&ms)
+        || !available()
+        || crate::services::radio::device::classic::state().enabled()
+        || PENDING.swap(true, Ordering::AcqRel)
+    {
+        return false;
+    }
+    STOP.store(false, Ordering::Release);
+    if REQUEST
+        .try_send(Request {
+            format: Format {
+                rate: Tone::RATE,
+                channels: 1,
+            },
+            source: Source::Tone(Tone {
+                frequency,
+                total: ms * (Tone::RATE / 1000),
+                at: 0,
+                phase: 0,
+            }),
+        })
+        .is_err()
+    {
+        PENDING.store(false, Ordering::Release);
+        return false;
+    }
+    true
+}
+
 /// The voice session has initialized its bounded queue before reserving audio.
 /// Once queued, only the audio owner releases PENDING after stopping I2S.
 pub fn start_voice(id: u32) -> Result<(), &'static str> {
@@ -467,6 +531,11 @@ fn pump_stream(
             return 0;
         };
         match &mut r.source {
+            Source::Tone(tone) => {
+                let (bytes, drained) = tone.fill(out);
+                exhausted = drained;
+                bytes
+            }
             Source::Wave(audio) => {
                 let (bytes, drained) = audio.fill(out);
                 exhausted = drained;

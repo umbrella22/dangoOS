@@ -32,11 +32,11 @@
 | :-----------------------------------------------------------------------: | :-----------------------------------------------------------------------: |
 | <img src="docs/media/screenshots/launcher.png" width="360" alt="dangoOS 应用启动器"> | <img src="docs/media/screenshots/2048.png" width="360" alt="内置 2048 游戏运行画面"> |
 
-- **随手玩一局**：内置 Snake、2048、Dino 和 Flappy Bird，支持触摸操作。
+- **随手玩一局**：内置 2048、Dino 和 Flappy Bird 支持触摸操作，Snake 提供自动演示。
 - **记录和查看**：连接左侧相机模块拍照，在 Photo 相册中浏览和删除照片。
 - **看看周围**：传感器页面显示姿态、磁场和环境信息，计时器处理日常倒计时。
 - **听点音乐**：开启经典蓝牙后连接 `ESP-Mosaico Audio`，通过板载扬声器播放手机或电脑的音频。
-- **独立应用**：Lua 应用可通过 USB 单独安装和更新，照片与存档保存在设备中。
+- **独立应用**：EmbedTS 应用可通过 USB 单独安装和更新，照片与存档保存在设备中。
 
 ## 和团子说话
 
@@ -72,7 +72,7 @@ python3 tools/device/console.py voice-status --port RUNTIME_PORT
 
 在 **设置 → 声音** 中，「音量」控制日常播放，「音量上限」设定音量达到 100% 时的 DAC 增益，可从 −60 dB 拖到 0 dB。首次设置和从旧版本升级时默认沿用 −15 dB。调节即时生效，重启后保留。例如，上限为 0 dB 时，70% 音量对应 −18 dB，80% 对应 −12 dB。
 
-上面的图片均由当前代码在主机上渲染：主页和设置使用真实 LVGL 界面，2048 使用仓库原始 Lua 应用。硬件状态以演示数据呈现。
+主页和设置由主机上的 LVGL 界面渲染，硬件状态使用演示数据。2048 图为迁移前的游戏截图。
 
 ## 安装到设备
 
@@ -105,15 +105,14 @@ python3 install.py --port RUNTIME_PORT
 
 ## 源码与构建
 
-dangoOS 使用 Rust、LVGL 和构建时选择的 Lua / TS 引擎。应用代码、界面与资源可以独立维护。
+dangoOS 使用 Rust、LVGL 和 S31 EmbedTS 应用加载器。应用代码、界面与资源可以独立维护。
 
 | 目录                                             | 内容                           |
 | ------------------------------------------------ | ------------------------------ |
 | [firmware/boot](firmware/boot/) | 引导程序、Recovery 与启动契约 |
 | [firmware/platform/s31](firmware/platform/s31/) | S31 板级支持 |
 | [firmware/os](firmware/os)                          | 系统、驱动、团子交互与原生界面 |
-| [firmware/runtime/lua-engine](firmware/runtime/lua-engine/README.md) | Lua 运行时与硬件接口           |
-| [firmware/runtime/app-host](firmware/runtime/app-host/README.md) | 引擎共享的数据契约与图像编解码 |
+| [firmware/runtime/app-host](firmware/runtime/app-host/README.md) | 应用宿主的数据契约与图像编解码 |
 | [firmware/storage](firmware/storage)                          | 文件系统与 NAND 存储           |
 | [apps](apps/README.md) | `builtin/` 内置应用与 `examples/` 开发示例 |
 | [resources](resources/README.md)                  | 可分发团子皮肤 |
@@ -136,10 +135,9 @@ python3 tools/release/package.py build --out target/release-local \
 
 v0.7.0 按录音时长分配语音内存，分块播放 WAV 和保存相机 JPEG，并调整 Wi-Fi 与经典蓝牙同时工作时的片内内存使用。两轮 S31 外放长句的测量条件和结果见 [v0.7.0 发布说明](tools/release/notes/v0.7.0.md)。
 
-团子行为由固件内的 Rust 运行时提供，随固件更新；不再加载 Lua 或 TS 行为脚本。
-默认固件使用 Lua 前台运行时。`cargo fw-ts` 选择 S31 的 EmbedTS 原生应用加载器。固件需要选择一种前台运行时。
+团子行为由固件内的 Rust 运行时提供。`cargo fw` 构建 EmbedTS ABI 3 固件。五个内置应用随主镜像交付，保留原应用 ID 和数据目录。
 
-[EmbedTypescript](https://github.com/umbrella22/EmbedTypescript) 维护 Rust 构建器、SDK 和 TypeScript 应用源码。构建器生成 **EmbedTS Application（`.etapp`）**，可经 USB 更新和运行。构建、格式与兼容性见 [EmbedTS 接入](firmware/os/EMBEDTS.md)。
+[EmbedTypescript](https://github.com/umbrella22/EmbedTypescript) 维护 Rust 构建器、SDK 和更多 TypeScript 应用。构建器生成 **EmbedTS Application（`.etapp`）**，可经 USB 更新和运行。构建、格式与兼容性见 [EmbedTS 接入](firmware/os/EMBEDTS.md)。
 
 EmbedTS 的 LVGL 适配器随 `vendor/embedts-ui-rslvgl` 提供。固件构建从 Cargo 锁文件解析其依赖。首次运行 `cargo fetch --locked` 后可离线检查。使用 EmbedTypescript 构建并经 USB 安装 TS 应用。
 

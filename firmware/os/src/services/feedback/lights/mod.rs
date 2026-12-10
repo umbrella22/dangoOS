@@ -56,7 +56,7 @@ fn shutting_down() -> bool {
 pub fn begin_shutdown() {
     critical_section::with(|cs| {
         LIFECYCLE.borrow_ref_mut(cs).request_shutdown();
-        *LUA_FRAME.borrow_ref_mut(cs) = None;
+        *APP_FRAME.borrow_ref_mut(cs) = None;
     });
     OWNER.store(Owner::Dark as u8, Ordering::Release);
     SPARKS.store(0, Ordering::Relaxed);
@@ -79,7 +79,7 @@ pub fn generation() -> u32 {
     GENERATION.load(Ordering::Acquire)
 }
 static READY: AtomicBool = AtomicBool::new(false);
-static LUA_FRAME: critical_section::Mutex<core::cell::RefCell<Option<Frame>>> =
+static APP_FRAME: critical_section::Mutex<core::cell::RefCell<Option<Frame>>> =
     critical_section::Mutex::new(core::cell::RefCell::new(None));
 
 /// Successful startup black TX and latch, independent of board discovery.
@@ -90,22 +90,22 @@ pub fn startup_cleared() -> bool {
 pub fn available() -> bool {
     READY.load(Ordering::Acquire) && ATTACHED.load(Ordering::Acquire) && !shutting_down()
 }
-pub fn lua_frame(pixels: [[u8; 3]; 6]) -> Result<(), i32> {
+pub fn app_frame(pixels: [[u8; 3]; 6]) -> Result<(), i32> {
     if shutting_down() {
         return Err(app_host::esp_err::INVALID_STATE);
     }
     if !available() {
         return Err(app_host::esp_err::NOT_SUPPORTED);
     }
-    if OWNER.load(Ordering::Acquire) != Owner::Lua as u8 {
+    if OWNER.load(Ordering::Acquire) != Owner::App as u8 {
         return Err(app_host::esp_err::INVALID_STATE);
     }
     let frame = pixels.map(|[r, g, b]| Rgb { r, g, b });
-    critical_section::with(|cs| *LUA_FRAME.borrow_ref_mut(cs) = Some(frame));
+    critical_section::with(|cs| *APP_FRAME.borrow_ref_mut(cs) = Some(frame));
     Ok(())
 }
-pub fn lua_release() {
-    critical_section::with(|cs| *LUA_FRAME.borrow_ref_mut(cs) = None);
+pub fn app_release() {
+    critical_section::with(|cs| *APP_FRAME.borrow_ref_mut(cs) = None);
 }
 
 static EXPRESSION: AtomicU8 = AtomicU8::new(0);
@@ -134,8 +134,8 @@ pub enum Owner {
     Preview = 1,
     /// Dark (other apps).
     Dark = 2,
-    /// A bounded six-pixel frame submitted by the foreground Lua app.
-    Lua = 3,
+    /// A bounded six-pixel frame submitted by the foreground app.
+    App = 3,
 }
 
 /// Hand the strip to `owner`. Entering the preview restarts its wipe.
@@ -145,7 +145,7 @@ pub fn set_owner(owner: Owner) {
     }
     let old = OWNER.swap(owner as u8, Ordering::Relaxed);
     if old != owner as u8 {
-        lua_release();
+        app_release();
     }
     if owner == Owner::Preview && old != owner as u8 {
         replay_preview();
@@ -202,7 +202,7 @@ pub fn set_enabled(enabled: bool) {
 pub fn set_attached(attached: bool) {
     if ATTACHED.swap(attached, Ordering::AcqRel) != attached {
         GENERATION.fetch_add(1, Ordering::AcqRel);
-        lua_release();
+        app_release();
     }
 }
 
@@ -270,7 +270,7 @@ pub async fn lights_task(mut channel: LightChannel) {
             0 => fox,
             1 => preview_frame(now.saturating_sub(preview_since)),
             3 => critical_section::with(|cs| {
-                (*LUA_FRAME.borrow_ref(cs)).unwrap_or([Rgb::OFF; LED_COUNT])
+                (*APP_FRAME.borrow_ref(cs)).unwrap_or([Rgb::OFF; LED_COUNT])
             }),
             _ => [Rgb::OFF; LED_COUNT],
         };

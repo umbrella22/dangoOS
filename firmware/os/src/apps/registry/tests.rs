@@ -1,5 +1,7 @@
-//! Application manifest, precedence, module and icon regression cases.
+//! Application manifest, precedence and icon regression cases.
+use super::icons::scale_to_box;
 use super::*;
+use crate::apps::ts::image::TEST_IMAGE;
 use ::fs::{Fs, Geometry, RamDevice, Vfs};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 
@@ -24,13 +26,13 @@ fn put(v: &mut Vfs, path: &str, data: &str) {
 }
 
 fn manifest(id: &str, extra: &str) -> String {
-    format!(r#"{{"schema_version":1,"id":"{id}","entry":"scripts/main.lua"{extra}}}"#)
+    format!(r#"{{"schema_version":1,"id":"{id}","entry":"scripts/main.etapp"{extra}}}"#)
 }
 
 #[test]
 fn manifests_follow_the_official_rules() {
     let ok = parse_manifest(
-        r#"{"schema_version":1,"id":"dino","entry":"scripts/dino.lua","display_name":"Dino",
+        r#"{"schema_version":1,"id":"dino","entry":"scripts/dino.etapp","display_name":"Dino",
                 "icon":"assets/icon.jpg","args":{ "a" : [1] },"order":10,"visible":true}"#,
         "dino",
     )
@@ -54,15 +56,15 @@ fn manifests_follow_the_official_rules() {
             "x",
         ),
         (
-            manifest("x", "").replace("scripts/main.lua", "/abs.lua"),
+            manifest("x", "").replace("scripts/main.etapp", "/abs.etapp"),
             "x",
         ),
         (
-            manifest("x", "").replace("scripts/main.lua", "../up.lua"),
+            manifest("x", "").replace("scripts/main.etapp", "../up.etapp"),
             "x",
         ),
         (
-            manifest("x", "").replace("scripts/main.lua", "main.py"),
+            manifest("x", "").replace("scripts/main.etapp", "main.py"),
             "x",
         ),
         (manifest("x", r#","icon":"a.png""#), "x"),
@@ -79,54 +81,32 @@ fn manifests_follow_the_official_rules() {
     assert!(id_is_valid(&"a".repeat(63)) && !id_is_valid(&"a".repeat(64)));
 }
 
-#[test]
-fn module_check_sees_hard_requires_only() {
-    let src = r#"
-            local display = require("display")
-            local capabilities, audio = require("capabilities"), require("audio")
-            local camera, network = require("camera"), require("network")
-            local net, storage = require("net"), require 'storage'
-            local ok, button = pcall(require, "button")
-            -- local net = require("net")
-            local helper = require("helper")
-            print("require(button) failed")
-            local x = my_require("thing")
-            local again = require("net")
-        "#;
-    let missing = missing_modules(src, &mut |m| m == "helper");
-    assert_eq!(missing, ["net"]);
+fn app(v: &mut Vfs, root: &str, id: &str, extra: &str, image: &[u8]) {
+    let dir = format!("/{root}/apps/{id}");
+    put(v, &format!("{dir}/launcher.json"), &manifest(id, extra));
+    v.create_dir_all(&format!("{dir}/scripts")).unwrap();
+    v.write_file(&format!("{dir}/scripts/main.etapp"), image)
+        .unwrap();
 }
 
 #[test]
 fn scan_merges_roots_with_shadowing_and_order() {
     let mut v = vfs();
-    // /system: a runnable app, one needing lvgl, a hidden one, a broken one.
-    put(
+    app(
         &mut v,
-        "/system/apps/dino/launcher.json",
-        &manifest("dino", r#","display_name":"Dino","order":10"#),
+        "system",
+        "dino",
+        r#","display_name":"Dino","order":10"#,
+        TEST_IMAGE,
     );
-    put(
+    app(&mut v, "system", "album", r#","order":12"#, TEST_IMAGE);
+    app(
         &mut v,
-        "/system/apps/dino/scripts/main.lua",
-        "local d = require('display')",
+        "system",
+        "hidden",
+        r#","visible":false"#,
+        TEST_IMAGE,
     );
-    put(
-        &mut v,
-        "/system/apps/album/launcher.json",
-        &manifest("album", r#","order":12"#),
-    );
-    put(
-        &mut v,
-        "/system/apps/album/scripts/main.lua",
-        "local l = require('lvgl')\nlocal i = require('image')",
-    );
-    put(
-        &mut v,
-        "/system/apps/hidden/launcher.json",
-        &manifest("hidden", r#","visible":false"#),
-    );
-    put(&mut v, "/system/apps/hidden/scripts/main.lua", "");
     put(
         &mut v,
         "/system/apps/broken/launcher.json",
@@ -137,98 +117,26 @@ fn scan_merges_roots_with_shadowing_and_order() {
         "/system/apps/noentry/launcher.json",
         &manifest("noentry", ""),
     );
-    put(
+    app(
         &mut v,
-        "/system/scripts/builtin/lib/ssd1306.lua",
-        "return {}",
+        "data",
+        "dino",
+        r#","display_name":"Dino 2","order":10"#,
+        TEST_IMAGE,
     );
-    // System packages are loaded from the filesystem, including both games.
-    for (id, manifest, script, icon) in [
-        (
-            "2048",
-            include_str!("../../../../../apps/builtin/games/2048/launcher.json"),
-            include_str!("../../../../../apps/builtin/games/2048/scripts/main.lua"),
-            include_bytes!("../../../../../apps/builtin/games/2048/assets/icon.jpg").as_slice(),
-        ),
-        (
-            "snake",
-            include_str!("../../../../../apps/builtin/games/snake/launcher.json"),
-            include_str!("../../../../../apps/builtin/games/snake/scripts/main.lua"),
-            include_bytes!("../../../../../apps/builtin/games/snake/assets/icon.jpg").as_slice(),
-        ),
-    ] {
-        put(
-            &mut v,
-            &format!("/system/apps/{id}/launcher.json"),
-            manifest,
-        );
-        put(
-            &mut v,
-            &format!("/system/apps/{id}/scripts/main.lua"),
-            script,
-        );
-        v.create_dir_all(&format!("/system/apps/{id}/assets"))
-            .unwrap();
-        v.write_file(&format!("/system/apps/{id}/assets/icon.jpg"), icon)
-            .unwrap();
-    }
-    // /data shadows dino and snake, and adds one using a shared library.
-    put(
-        &mut v,
-        "/data/apps/dino/launcher.json",
-        &manifest("dino", r#","display_name":"Dino 2","order":10"#),
-    );
-    put(&mut v, "/data/apps/dino/scripts/main.lua", "");
-    put(
-        &mut v,
-        "/data/apps/oled/launcher.json",
-        &manifest("oled", r#","order":-1"#),
-    );
-    put(
-        &mut v,
-        "/data/apps/oled/scripts/main.lua",
-        "local s = require('ssd1306')",
-    );
-    put(
-        &mut v,
-        "/data/apps/snake/launcher.json",
-        &manifest("snake", r#","display_name":"My Snake","order":20"#),
-    );
-    put(&mut v, "/data/apps/snake/scripts/main.lua", "");
+    app(&mut v, "data", "oled", r#","order":-1"#, TEST_IMAGE);
     v.create_dir_all("/data/apps/.incoming/x").unwrap();
 
     let mut logs = Vec::new();
-    let mut icons = IconCache::new();
-    let reg = Registry::scan(&mut v, &mut icons, &mut |l| logs.push(String::from(l)));
+    let reg = Registry::scan(&mut v, &mut IconCache::new(), &mut |l| {
+        logs.push(String::from(l))
+    });
     let ids: Vec<&str> = reg.apps.iter().map(|a| a.app.id.as_str()).collect();
-    assert_eq!(ids, ["oled", "dino", "album", "2048", "snake"], "{logs:?}");
+    assert_eq!(ids, ["oled", "dino", "album"], "{logs:?}");
     let dino = &reg.apps[reg.find("dino").unwrap()];
     assert_eq!((dino.title.as_str(), dino.origin), ("Dino 2", Origin::Data));
-    assert_eq!(dino.app.entry, "/data/apps/dino/scripts/main.lua");
-    let album = &reg.apps[reg.find("album").unwrap()];
-    assert_eq!(album.missing.is_empty(), cfg!(feature = "lua-engine"));
-    assert_eq!(album.runnable(), cfg!(feature = "lua-engine"));
-    assert_eq!(reg.apps[0].runnable(), cfg!(feature = "lua-engine"));
-    let snake = &reg.apps[reg.find("snake").unwrap()];
-    assert_eq!(
-        (snake.title.as_str(), snake.origin),
-        ("My Snake", Origin::Data)
-    );
-    let g = &reg.apps[reg.find("2048").unwrap()];
-    assert_eq!(g.origin, Origin::System);
-    assert_eq!(
-        g.app.args_json.split_whitespace().collect::<String>(),
-        r#"{"run_time_ms":0}"#
-    );
-    assert_eq!(g.app.entry, "/system/apps/2048/scripts/main.lua");
-    let icon = g.icon.as_ref().expect("system icon decodes");
-    assert!(icon.width <= ICON_BOX && icon.height <= ICON_BOX && icon.width >= 48);
-    for needle in [
-        "dino in /system/apps is shadowed",
-        "broken",
-        "noentry",
-        "snake in /system/apps is shadowed",
-    ] {
+    assert_eq!(dino.app.entry, "/data/apps/dino/scripts/main.etapp");
+    for needle in ["dino in /system/apps is shadowed", "broken", "noentry"] {
         assert!(
             logs.iter().any(|l| l.contains(needle)),
             "{needle}: {logs:?}"
@@ -238,55 +146,79 @@ fn scan_merges_roots_with_shadowing_and_order() {
 }
 
 #[test]
-fn no_lua_apps_without_a_file_system() {
-    let reg = Registry::scan(&mut Vfs::new(), &mut IconCache::new(), &mut |_| {});
-    assert!(reg.apps.is_empty());
+fn main_only_upgrade_uses_factory_apps_and_keeps_installed_data() {
+    let mut v = vfs();
+    for (root, id) in [("system", "2048"), ("data", "photo"), ("data", "custom")] {
+        let dir = format!("/{root}/apps/{id}");
+        let lua = manifest(id, "").replace("main.etapp", "main.lua");
+        put(&mut v, &format!("{dir}/launcher.json"), &lua);
+        put(&mut v, &format!("{dir}/scripts/main.lua"), "return 42");
+    }
+    put(
+        &mut v,
+        "/data/appdata/photo/photos/test.jpg",
+        "original photo",
+    );
+    app(&mut v, "data", "dino", "", b"corrupt");
+    app(
+        &mut v,
+        "data",
+        "snake",
+        r#","display_name":"My Snake""#,
+        TEST_IMAGE,
+    );
+
+    let mut icons = IconCache::new();
+    let reg = Registry::scan_with_factory(&mut v, &mut icons, &mut |_| {});
+    assert_eq!(reg.apps.len(), 5);
+    for id in ["2048", "dino", "flappy", "photo", "snake"] {
+        let entry = &reg.apps[reg.find(id).unwrap()];
+        if id == "snake" {
+            assert_eq!(entry.origin, Origin::Data);
+            assert_eq!(entry.title, "My Snake");
+        } else {
+            assert_eq!(entry.origin, Origin::System);
+            assert!(entry.icon.is_some());
+            let image = builtin::entry_bytes(&entry.app).unwrap();
+            crate::apps::ts::image::validate(image).unwrap();
+        }
+    }
+    assert_eq!(
+        v.read_file("/data/apps/photo/scripts/main.lua").unwrap(),
+        b"return 42"
+    );
+    assert_eq!(
+        v.read_file("/data/appdata/photo/photos/test.jpg").unwrap(),
+        b"original photo"
+    );
+    assert!(reg.find("custom").is_none());
+
+    v.remove_tree("/data/apps/snake").unwrap();
+    let fallback = Registry::scan_with_factory(&mut v, &mut icons, &mut |_| {});
+    assert_eq!(
+        fallback.apps[fallback.find("snake").unwrap()].origin,
+        Origin::System
+    );
 }
 
 #[test]
-fn engine_selection_routes_native_entries_and_skips_retired_formats() {
+fn rejected_formats_are_absent_from_the_launcher() {
     let mut v = vfs();
-    for (id, extension) in [
-        ("lua", "lua"),
-        ("ts", "etapp"),
-        ("legacy", "s31app"),
-        ("bytecode", "etb"),
-    ] {
-        put(
-            &mut v,
-            &format!("/data/apps/{id}/launcher.json"),
-            &manifest(id, "").replace("main.lua", &format!("main.{extension}")),
-        );
-        // A binary package can contain Lua-like bytes, with no module meaning.
-        let source = if extension != "lua" {
-            "\0require('missing')"
-        } else {
-            "return 42"
-        };
-        put(
-            &mut v,
-            &format!("/data/apps/{id}/scripts/main.{extension}"),
-            source,
-        );
+    for (id, extension) in [("lua", "lua"), ("legacy", "s31app"), ("bytecode", "etb")] {
+        let launcher = manifest(id, "").replace("main.etapp", &format!("main.{extension}"));
+        let dir = format!("/data/apps/{id}");
+        put(&mut v, &format!("{dir}/launcher.json"), &launcher);
+        v.create_dir_all(&format!("{dir}/scripts")).unwrap();
+        v.write_file(&format!("{dir}/scripts/main.{extension}"), TEST_IMAGE)
+            .unwrap();
     }
+    let mut previous = *TEST_IMAGE;
+    previous[8] = 2;
+    app(&mut v, "data", "old-abi", "", &previous);
+    app(&mut v, "data", "native", "", TEST_IMAGE);
     let registry = Registry::scan(&mut v, &mut IconCache::new(), &mut |_| {});
-    for (id, selected, missing) in [
-        ("lua", cfg!(feature = "lua-engine"), "engine:lua"),
-        ("ts", cfg!(feature = "ts-native-app"), "engine:ts"),
-    ] {
-        let entry = &registry.apps[registry.find(id).unwrap()];
-        assert_eq!(entry.runnable(), selected);
-        assert_eq!(
-            entry.missing,
-            if selected {
-                Vec::<String>::new()
-            } else {
-                alloc::vec![missing.into()]
-            }
-        );
-    }
-    assert!(registry.find("bytecode").is_none());
-    assert!(registry.find("legacy").is_none());
+    assert_eq!(registry.apps.len(), 1);
+    assert!(registry.find("native").is_some());
 }
 
 #[test]

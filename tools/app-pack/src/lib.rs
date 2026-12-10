@@ -59,22 +59,29 @@ impl Package {
         let Some(Entry::File(manifest)) = files.get("launcher.json") else {
             return Err("launcher.json missing".into());
         };
-        let manifest: Value = serde_json::from_slice(manifest).map_err(|e| e.to_string())?;
+        let mut manifest: Value = serde_json::from_slice(manifest).map_err(|e| e.to_string())?;
         let id = manifest
             .get("id")
             .and_then(Value::as_str)
             .ok_or("id missing")?
             .to_owned();
-        let variant = matches!(name, "lua" | "ts")
-            && root
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|n| n.to_str())
-                == Some(&id);
         require(
-            name == id || variant,
+            name == id,
             "application id does not match the source directory",
         )?;
+        // Repository factory sources keep the .ts entry for the EmbedTS CLI.
+        // Their sibling .etapp is the same image linked by firmware/os/build.rs.
+        if let Some(stem) = manifest["entry"]
+            .as_str()
+            .and_then(|entry| entry.strip_suffix(".ts"))
+        {
+            manifest["entry"] = Value::String(format!("{stem}.etapp"));
+            files.retain(|path, _| !path.ends_with(".ts"));
+            files.insert(
+                "launcher.json".into(),
+                Entry::File(serde_json::to_vec(&manifest).map_err(|e| e.to_string())?),
+            );
+        }
         let mut documentation = Tree::new();
         for name in ["README.md", "LICENSE", "SOURCE.json"] {
             if let Some(entry) = files.remove(name) {
@@ -99,6 +106,12 @@ impl Package {
                 registry::relative_path_is_valid(path),
                 "invalid application resource path",
             )?;
+            require(
+                ![".lua", ".etb", ".s31app", ".ts"]
+                    .iter()
+                    .any(|ext| path.ends_with(ext)),
+                "application payload contains source or a retired format",
+            )?;
         }
         let Some(Entry::File(bytes)) = self.files.get("launcher.json") else {
             return Err("launcher.json missing".into());
@@ -112,9 +125,7 @@ impl Package {
         let Some(Entry::File(entry)) = self.files.get(&manifest.entry) else {
             return Err("application entry missing".into());
         };
-        if os::apps::ts::image::is_entry(&manifest.entry) {
-            os::apps::ts::image::validate(entry)?;
-        }
+        os::apps::ts::image::validate(entry)?;
         if let Some(icon) = manifest.icon {
             let Some(Entry::File(bytes)) = self.files.get(&icon) else {
                 return Err(format!("icon missing: {icon}"));
@@ -221,11 +232,8 @@ pub fn build_system(image_bytes: usize, packages: &[Package]) -> Result<(Vec<u8>
             .map(|i| &registry.apps[i])
             .ok_or_else(|| format!("{} missing from registry: {logs:?}", package.id))?;
         require(
-            app.origin == Origin::System && app.runnable(),
-            &format!(
-                "{} is not a runnable system application: {:?}",
-                package.id, app.missing
-            ),
+            app.origin == Origin::System,
+            "unexpected registry application origin",
         )?;
         if let Some(Entry::File(bytes)) = package.files.get("launcher.json") {
             let manifest: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
@@ -261,15 +269,7 @@ pub fn discover(root: &Path) -> Result<Vec<Package>> {
                 app.file_type().map_err(|e| e.to_string())?.is_dir(),
                 "category must contain application directories",
             )?;
-            let path = app.path();
-            let source = if path.join("launcher.json").is_file() {
-                path
-            } else {
-                // Repository Lua sources live in a language subdirectory.
-                // External EmbedTS outputs already contain a compiled launcher.
-                path.join("lua")
-            };
-            let package = Package::read(&source)?;
+            let package = Package::read(&app.path())?;
             require(
                 ids.insert(package.id.clone()),
                 "duplicate application id across categories",

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "flappy",
-  "entry": "scripts/main.lua",
+  "entry": "scripts/main.ts",
   "display_name": "Flappy Bird",
   "icon": "assets/icon.jpg",
   "args": {},

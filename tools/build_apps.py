@@ -1,73 +1,79 @@
 #!/usr/bin/env python3
-"""Build the Lua application tree for app-pack system/bundles."""
+"""Build S31 application packages with the EmbedTS Rust CLI."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
+import subprocess
 import tempfile
 
+SOURCE = Path(__file__).resolve().parents[1] / "apps/builtin"
 
-def build(source: Path, output: Path, selected: Path | None = None) -> None:
-    source = source.resolve()
+
+def build(source, output, *, app=None, embedts="embedts", sdk, offline=False, check=False):
     output = output.absolute()
     if output.exists():
         raise ValueError(f"output already exists: {output}")
-    manifests = (
-        [selected.resolve() / "launcher.json"]
-        if selected
-        else sorted([*source.glob("*/*/launcher.json"), *source.glob("*/*/lua/launcher.json")])
-    )
+    manifests = [app / "launcher.json"] if app else sorted(source.glob("*/*/launcher.json"))
     if not manifests:
         raise ValueError("no application manifests found")
+
+    seen = set()
+    report = []
     output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
-    try:
-        report = []
-        seen = set()
+    with tempfile.TemporaryDirectory(prefix=".build-apps-", dir=output.parent) as scratch:
+        scratch = Path(scratch)
+        packages = scratch / "packages"
+        packages.mkdir()
         for manifest in manifests:
-            metadata = json.loads(manifest.read_text())
-            app = manifest.parent
-            identity = metadata["id"]
-            matches_directory = app.name == identity or (app.name == "lua" and app.parent.name == identity)
-            if (not selected and not matches_directory) or identity in seen:
-                raise ValueError(f"duplicate or mismatched application id: {app}")
+            folder = manifest.parent
+            identity = json.loads(manifest.read_bytes())["id"]
+            if identity != folder.name or identity in seen:
+                raise ValueError(f"duplicate or mismatched application id: {folder}")
             seen.add(identity)
-            entry = Path(metadata["entry"])
-            if entry.is_absolute() or ".." in entry.parts or entry.suffix != ".lua":
-                raise ValueError(f"entry must name a relative .lua source: {app}")
-            package_root = app.parent if app.name == "lua" and app.parent.name == identity else app
-            destination = temporary / identity if selected else temporary / package_root.relative_to(source)
-            destination.mkdir(parents=True)
-            for item in app.rglob("*"):
-                relative = item.relative_to(app)
-                if any(part in ("node_modules", "dist") or part.startswith(".") for part in relative.parts):
-                    continue
-                if item.is_symlink():
-                    raise ValueError(f"symbolic application resource: {item}")
-                if item.is_dir() or item.name in ("launcher.json", "package.json", "tsconfig.json"):
-                    continue
-                if item.suffix in (".ts", ".etb", ".etapp", ".s31app"):
-                    continue
-                target = destination / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(item, target)
-            (destination / "launcher.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
-            entry_bytes = (destination / metadata["entry"]).read_bytes()
-            report.append({"id":identity,"source":str(app) if selected else app.relative_to(source).as_posix(),"entry":metadata["entry"],"bytes":len(entry_bytes),"sha256":hashlib.sha256(entry_bytes).hexdigest()})
-        (temporary / "build-report.json").write_text(json.dumps({"engine":"lua","applications":report}, indent=2) + "\n")
-        os.rename(temporary, output)
-    except BaseException:
-        shutil.rmtree(temporary)
-        raise
+            staged = scratch / identity
+            cmd = [embedts, "app", folder.resolve(), "--out", staged,
+                   "--sdk", sdk.resolve(), "--locked"]
+            if offline:
+                cmd.append("--offline")
+            subprocess.run(cmd, check=True)
+            built = json.loads((staged / "build-report.json").read_bytes())
+            (record,) = built["applications"]
+            if built["toolchain"]["version"] != "0.4.0" or built["sdk"]["version"] != "0.4.0" or built["sdk"]["s31"]["abi"] != 3:
+                raise ValueError("factory apps require the EmbedTS 0.4.0 builder and SDK")
+            entry = Path(record["entry"])
+            if entry.is_absolute() or ".." in entry.parts or entry.suffix != ".etapp" or record["id"] != identity:
+                raise ValueError(f"invalid EmbedTS build report: {folder}")
+            package = staged / identity
+            binary = (package / entry).read_bytes()
+            if (not binary.startswith(b"DGTSAOT\0\x03\0\0\0")
+                    or record["bytes"] != len(binary)
+                    or record["sha256"] != hashlib.sha256(binary).hexdigest()):
+                raise ValueError(f"invalid EmbedTS image or build receipt: {folder}")
+            if check and binary != (folder / entry).read_bytes():
+                raise ValueError(f"rebuild changed the checked-in image: {folder / entry}")
+            relative = Path(identity) if app else folder.relative_to(source)
+            destination = packages / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            package.rename(destination)
+            report.append({**record, "source": relative.as_posix()})
+        (packages / "build-report.json").write_text(
+            json.dumps({"engine": "embedts", "abi": 3, "applications": report}, indent=2) + "\n"
+        )
+        os.rename(packages, output)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1] / "apps/builtin")
-    selection.add_argument("--app", type=Path, help="build one source app or language variant")
+    selection.add_argument("--source", type=Path, default=SOURCE)
+    selection.add_argument("--app", type=Path, help="build a single application")
+    parser.add_argument("--embedts", default="embedts", help="path to the EmbedTS 0.4.0 builder")
+    parser.add_argument("--sdk", type=Path, required=True)
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--check", action="store_true", help="verify the build matches checked-in .etapp files")
     options = parser.parse_args()
-    build(options.source, options.output, options.app)
+    build(options.source, options.output, app=options.app, embedts=options.embedts, sdk=options.sdk,
+          offline=options.offline, check=options.check)

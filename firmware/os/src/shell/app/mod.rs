@@ -165,20 +165,20 @@ impl MosaicoApp {
         &mut self.hub
     }
 
-    /// The Lua apps the launcher lists.
+    /// The EmbedTS apps the launcher lists.
     pub fn registry(&self) -> &Registry {
         &self.registry
     }
 
-    /// The registry entry of the Lua app on `page`, if it is one.
-    pub fn lua_entry(&self, page: Page) -> Option<&AppEntry> {
+    /// The registry entry of the EmbedTS app on `page`, if it is one.
+    pub fn external_entry(&self, page: Page) -> Option<&AppEntry> {
         match page {
-            Page::App(app) => app.lua_index().and_then(|i| self.registry.apps.get(i)),
+            Page::App(app) => app.external_index().and_then(|i| self.registry.apps.get(i)),
             _ => None,
         }
     }
 
-    /// Replace the registry (after a rescan). An open Lua app follows its id
+    /// Replace the registry (after a rescan). An open EmbedTS app follows its id
     /// to its new index; if it is gone, its page says so.
     pub fn set_registry(&mut self, registry: Registry) {
         self.registry = registry;
@@ -335,14 +335,14 @@ impl App for MosaicoApp {
                 self.control
                     .set_expression(next_ai_state(self.control.expression()));
             }
-            AppMsg::OpenLua(identity) => {
+            AppMsg::OpenExternal(identity) => {
                 if self.page() == Page::Launcher
                     && self.confirmation.is_none()
                     && !self.management_busy
                 {
                     if let Some(i) = self.registry.find(identity.id()) {
                         if self.registry.apps[i].origin == identity.origin {
-                            self.go(Page::App(AppId::Lua(i as u8)));
+                            self.go(Page::App(AppId::External(i as u8)));
                         }
                     }
                 }

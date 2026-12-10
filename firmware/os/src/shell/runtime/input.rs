@@ -138,11 +138,11 @@ pub(super) async fn pointer(
                     runtime.on_interaction(sample.at_ms);
                 }
                 *press_state = event.pressed;
-                if is_lua_page(app.page()) {
+                if is_external_page(app.page()) {
                     if native_active {
                         lvgl_port::set_pointer_at(sample.x, sample.y, sample.pressed, event.at_us);
                     } else {
-                        lua::set_pointer(sample.x, sample.y, sample.pressed);
+                        foreground::set_pointer(sample.x, sample.y, sample.pressed);
                     }
                 } else {
                     lvgl_port::set_pointer_at(sample.x, sample.y, sample.pressed, event.at_us);

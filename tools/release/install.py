@@ -171,7 +171,7 @@ def main():
     parser.add_argument("--format-nand", action="store_true",
                         help="erase and initialize NAND only if it is unmounted; existing mounted volumes are preserved")
     parser.add_argument("--update-apps", action="store_true",
-                        help="install bundled Lua applications as Data updates, replacing same-ID Data apps; saves are preserved")
+                        help="install bundled EmbedTS applications as Data updates, replacing same-ID Data apps and preserving saves")
     parser.add_argument("--bundle", type=Path, default=Path(__file__).resolve().parent,
                         help="extracted release ZIP directory")
     args = parser.parse_args()

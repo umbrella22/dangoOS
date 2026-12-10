@@ -8,7 +8,6 @@ fw = "build -p os --bin os-fw --features firmware --release --target riscv32imaf
 fw-rgb888 = "build -p os --bin os-fw --features firmware,display-rgb888,display-low-latency,display-metrics --release --target riscv32imafc-unknown-none-elf"
 sim-display = "run -p os --example display_pipeline --features display-simulator,display-rgb888"
 fw-run = "run -p os --bin os-fw --features firmware --release --target riscv32imafc-unknown-none-elf"
-fw-ts = "build -p os --bin os-fw --no-default-features --features firmware,dual-core-ui,ts-native-app --release --target riscv32imafc-unknown-none-elf"
 
 recovery = "build -p recovery --bin recovery-fw --features firmware,boot-animation --release --target riscv32imafc-unknown-none-elf"
 
@@ -19,8 +18,7 @@ rustflags = ["-C", "link-arg=-Tmosaico-link.x"]
 [env]
 ESP_LOG = "info"
 # esp-alloc: TLSF instead of the default linked-list first fit. First fit walks
-# the free list (in PSRAM) on every allocation; the Lua heap makes thousands of
-# small allocations, and TLSF keeps each one O(1).
+# the free list (in PSRAM) on every allocation; TLSF keeps each one O(1).
 ESP_ALLOC_CONFIG_HEAP_ALGORITHM = "TLSF"
 # The paths below are the author's machine. Cargo does not override variables
 # that are already set, so other machines export their own (see README,

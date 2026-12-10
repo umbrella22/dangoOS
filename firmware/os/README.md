@@ -28,7 +28,7 @@ Core0 服务线程处理同步文件与资源工作。显示和音频继续使�
 | --- | --- | --- |
 | `services/display/plane.rs` | Core0 中断，FROM_CPU_INTR1，优先级 2 | 独占 CO5300；480×480 Home 帧在面板原点上传，原尺寸角色与状态图标由同一帧合成；Screen/Snapshot/Pool 租约保护在途像素，行块执行 QSPI DMA |
 | `shell/runtime/mod.rs` | Core1 UI 线程 | 独占 LVGL；传感器与指针按既有顺序处理；33 ms 目标动画节奏及紧急变更绘制、导航和帧交接 |
-| `apps/runtime.rs` → `apps/lua/task.rs` 或 `apps/ts/device.rs` | Core1 UI 线程 | 执行所选前台运行时；前一应用释放后才发布停止状态，原生桥接清理继续由 UI 任务处理 |
+| `apps/runtime.rs` → `apps/ts/device.rs` | Core1 UI 线程 | 执行 EmbedTS 前台应用；前一应用释放后才发布停止状态，原生桥接清理继续由 UI 任务处理 |
 | `boot::usb_task`、`console` | Core0 服务线程 | USB 栈与 CDC 收发、日志及延迟存储挂载；启动时优先提供控制台 |
 | `services/input/touch.rs`、`sensors.rs` | Core0 主线程 | CST9220、BMI270、BMM150、电量与扩展槽输入，输出有界事件 |
 | `services/feedback/haptic`、`lights` | Core0 主线程 | RMT 马达波形与扩展板 WS2812 心情灯 |
@@ -72,15 +72,11 @@ RSSI，界面显示 Wi-Fi 图标、信号/状态及蓝牙状态；未知信号�
 cargo test -p os --offline
 ./tools/check/drivers.sh
 cargo fw --offline
-# TS 开发固件；Lua 与 TS features 互斥
-cargo fw-ts --offline
 python3 tools/device/console.py brain-status
 ```
 
-默认选择 `lua-engine`。`--no-default-features` 后必须显式选择 `lua-engine` 或
-`ts-native-app`。同时选择或均未选择时构建失败。
-`cargo fw-ts` 选择 S31 的原生应用加载器，支持 `.etapp`、framebuffer、LVGL 和文本文件操作。
-团子行为统一由 Rust `companion::runtime::Runtime` 执行，与前台应用引擎选择无关。
+`cargo fw` 构建 S31 EmbedTS ABI 3 原生应用加载器，支持画布、LVGL 和文本文件操作。
+团子行为由 Rust `companion::runtime::Runtime` 执行。
 传感器、触摸与计时器驱动情绪、个性和转向状态；系统动作由 shell 执行。
 行为随固件更新，不加载或持久化 Lua/TS 大脑。`brain-status` 只读返回
 `active=rust source=firmware`；脚本上传、重载和默认选择命令已移除。

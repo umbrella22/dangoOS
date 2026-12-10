@@ -1,8 +1,8 @@
 //! Page enter/leave effects. Stop requests release queued frames immediately;
-//! Lua's worker publishes completion after VM drop and before starting a queued
+//! The foreground task publishes completion after releasing the app and before starting a queued
 //! replacement. Display leases retain pixels through their final upload.
-use super::is_lua_page;
-use crate::apps::runtime as lua;
+use super::is_external_page;
+use crate::apps::runtime as foreground;
 use crate::companion::{render::entrance, runtime::Runtime};
 use crate::services::{
     display::lvgl_port::{self, DisplayPort},
@@ -17,24 +17,22 @@ use crate::shell::{
         transition,
     },
 };
-use log::{info, warn};
+use log::info;
 /// Who drives the LEDs on a page: the fox on Home, the Settings preview in
 /// Settings (so the light switch shows on the hardware), dark elsewhere.
 fn light_owner(page: Page) -> lights::Owner {
     match page {
         Page::Home => lights::Owner::Fox,
         Page::App(AppId::Settings) => lights::Owner::Preview,
-        Page::App(AppId::Lua(_)) => lights::Owner::Lua,
+        Page::App(AppId::External(_)) => lights::Owner::App,
         _ => lights::Owner::Dark,
     }
 }
 
-/// Start the Lua app on `page`, if it is one that can run.
-pub(crate) fn start_lua_page(app: &MosaicoApp, page: Page) {
-    match app.lua_entry(page) {
-        Some(entry) if entry.runnable() => lua::start(entry.app.clone()),
-        Some(entry) => warn!("apps: {} needs {:?}", entry.app.id, entry.missing),
-        None => {}
+/// Start the registered app for this page.
+pub(crate) fn start_external_page(app: &MosaicoApp, page: Page) {
+    if let Some(entry) = app.external_entry(page) {
+        foreground::start(entry.app.clone());
     }
 }
 
@@ -50,13 +48,13 @@ pub(crate) fn apply(
 ) {
     info!("hub: {:?} -> {:?}", from, to);
     gestures.reset_pass();
-    gestures.set_full_screen(is_lua_page(to));
+    gestures.set_full_screen(is_external_page(to));
     lvgl_port::set_pointer(0, 0, false);
-    if is_lua_page(from) {
-        lua::stop();
-        lua::set_pointer(0, 0, false);
+    if is_external_page(from) {
+        foreground::stop();
+        foreground::set_pointer(0, 0, false);
     }
-    start_lua_page(app, to);
+    start_external_page(app, to);
     if from == Page::App(AppId::Camera) || to == Page::App(AppId::Camera) {
         crate::services::camera::task::set_ui_preview(to == Page::App(AppId::Camera));
         frames.last_camera_frame = 0;

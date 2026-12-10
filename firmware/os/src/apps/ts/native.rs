@@ -6,10 +6,14 @@ use super::{
         self, clock_us, controls_blocked, publish_lvgl, read_package, wait_for_stop, LVGL_REPLY,
     },
     host::{self, HostError},
-    image,
+    image, input, photos,
 };
-use crate::apps::registry::LuaApp;
-use alloc::{format, string::String, vec::Vec};
+use crate::apps::registry::NativeApp;
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::{
     alloc::Layout,
     cell::{Cell, RefCell},
@@ -19,8 +23,10 @@ use core::{
 };
 use embassy_futures::select::{select, Either};
 use embedts_ui_rslvgl::wire;
+use serde_json::{json, Value};
 
-const STORAGE_ARGS_MAX: usize = 16 * 1024;
+const JSON_ARGS_MAX: usize = 16 * 1024;
+const JSON_REPLY_MAX: usize = 2 * 1024 * 1024;
 
 struct Executable {
     ptr: NonNull<u8>,
@@ -46,7 +52,7 @@ impl Executable {
             unsafe { crate::platform::runtime::cores::with_other_parked(sync_instructions) }
         });
         // SAFETY: Image::parse checked the offset and the package uses the firmware ABI.
-        // Machine code is trusted on this opt-in development firmware.
+        // Machine code runs with the authority of the firmware.
         let entry =
             unsafe { core::mem::transmute::<*const u8, abi::Entry>(ptr.as_ptr().add(image.entry)) };
         Ok(Self { ptr, layout, entry })
@@ -99,19 +105,21 @@ fn stopped() -> HostError {
 }
 
 impl JsonRequest {
-    async fn storage(self, root: String) -> Result<String, HostError> {
+    async fn filesystem(self, root: String) -> Result<String, HostError> {
         crate::platform::runtime::executors::services::run(move || {
             if controls_blocked() {
                 return Err(stopped());
             }
             ::fs::global::with(|vfs| {
-                Ok(host::storage(
-                    vfs,
-                    &root,
-                    &self.operation,
-                    &self.args,
-                    2 * 1024 * 1024,
-                ))
+                Ok(match self.operation.as_str() {
+                    "photos.list" => {
+                        photos::list(vfs, &root, &self.args).map(|value| value.to_string())
+                    }
+                    "photos.remove" => {
+                        photos::remove(vfs, &root, &self.args).map(|value| value.to_string())
+                    }
+                    operation => host::storage(vfs, &root, operation, &self.args, JSON_REPLY_MAX),
+                })
             })
             .map_err(|error| HostError::new(error.0, format!("storage unavailable: {error}")))?
         })
@@ -121,6 +129,7 @@ impl JsonRequest {
 
 struct Session<'a> {
     board: Board<'a>,
+    args: &'a str,
     wait: Cell<Option<Wait>>,
     reply: Cell<i32>,
     service_reply: RefCell<Option<Result<Vec<u8>, HostError>>>,
@@ -201,11 +210,113 @@ impl Session<'_> {
         Ok(reply)
     }
 
+    async fn draw_photo(&self, args: &str, root: &str) -> Result<Value, HostError> {
+        let draw = photos::Draw::parse(root, args)?;
+        let x = draw.x;
+        let y = draw.y;
+        let max_width = draw.width;
+        let max_height = draw.height;
+        let frame = crate::platform::runtime::executors::services::run(move || {
+            if controls_blocked() {
+                return None;
+            }
+            let bytes = ::fs::global::with(|vfs| draw.read(vfs)).ok()?;
+            draw.decode(bytes).ok()
+        })
+        .await;
+        if controls_blocked() {
+            return Err(stopped());
+        }
+        let Some(frame) = frame else {
+            return Ok(Value::Bool(false));
+        };
+        self.board.graphics.borrow_mut().photo(
+            x + i32::from((max_width - frame.width) / 2),
+            y + i32::from((max_height - frame.height) / 2),
+            &frame,
+        )?;
+        Ok(Value::Bool(true))
+    }
+
+    async fn json(&self, request: JsonRequest, root: &str) -> Result<Vec<u8>, HostError> {
+        use crate::apps::host_device as device;
+        use app_host::{HapticPreset, HardwareRequest};
+        if controls_blocked() {
+            return Err(stopped());
+        }
+        let album = self.board.id == "photo";
+        let args = request.args.as_str();
+        let value = match request.operation.as_str() {
+            "photos.draw" if album => self.draw_photo(args, root).await?,
+            "photos.list" | "photos.remove" if album => {
+                let reply = request.filesystem(root.into()).await?;
+                if reply.len() > JSON_REPLY_MAX {
+                    return Err(host::invalid("album reply exceeds maximum size"));
+                }
+                return Ok(reply.into_bytes());
+            }
+            op if op.starts_with("storage.") => {
+                return request
+                    .filesystem(root.into())
+                    .await
+                    .map(String::into_bytes);
+            }
+            "input.touch" => {
+                host::count(&host::arguments(args)?, 0)?;
+                json!(input::snapshot())
+            }
+            "app.string_arg" => {
+                let args = host::arguments(args)?;
+                host::count(&args, 1)?;
+                let app_args: Value = serde_json::from_str(self.args).unwrap_or(Value::Null);
+                json!(app_args[host::text(&args[0])?].as_str().unwrap_or(""))
+            }
+            "app.rgb_arg" => {
+                let args = host::arguments(args)?;
+                host::count(&args, 2)?;
+                let app_args: Value = serde_json::from_str(self.args).unwrap_or(Value::Null);
+                let fallback = host::unsigned_integer(&args[1])
+                    .filter(|&rgb| rgb <= 0xffffff)
+                    .ok_or_else(|| host::invalid("invalid RGB fallback"))?;
+                json!(host::rgb_argument(&app_args[host::text(&args[0])?]).unwrap_or(fallback))
+            }
+            "hardware.button" => {
+                let args = host::arguments(args)?;
+                host::count(&args, 1)?;
+                let pin = host::unsigned_integer(&args[0])
+                    .filter(|&gpio| gpio <= 63)
+                    .ok_or_else(|| host::invalid("invalid button GPIO"))?;
+                json!(host::button_pressed(&device::hardware_snapshot(), pin))
+            }
+            "hardware.snapshot" => {
+                host::count(&host::arguments(args)?, 0)?;
+                json!(device::hardware_snapshot())
+            }
+            "hardware.feedback" => {
+                host::count(&host::arguments(args)?, 0)?;
+                let lights = device::hardware_request(HardwareRequest::LedFrame([[24, 12, 0]; 6]));
+                let haptic =
+                    device::hardware_request(HardwareRequest::Haptic(HapticPreset::Satisfied));
+                json!(lights.is_ok() || haptic.is_ok())
+            }
+            "audio.tone" => {
+                let args = host::arguments(args)?;
+                host::count(&args, 2)?;
+                let accepted = host::unsigned_integer(&args[0])
+                    .zip(host::unsigned_integer(&args[1]))
+                    .is_some_and(|(hz, ms)| crate::services::audio::task::play_tone(hz, ms));
+                json!(accepted)
+            }
+            _ => return Err(host::invalid("unsupported native host operation")),
+        };
+        Ok(value.to_string().into_bytes())
+    }
+
     async fn service(&self, pending: Wait, root: &str) -> bool {
         let wait = match pending {
             Wait::Json(request) => {
                 // Finish any accepted file operation before starting a new instance.
-                let result = request.storage(root.into()).await.map(String::into_bytes);
+                let result = self.json(request, root).await;
                 self.service_reply.replace(Some(result));
                 return !controls_blocked();
             }
@@ -347,15 +458,12 @@ unsafe extern "C" fn request_json(
     args: abi::Bytes,
 ) -> i32 {
     let session = unsafe { session(context) };
-    if args.len > STORAGE_ARGS_MAX {
+    if args.len > JSON_ARGS_MAX || operation.len > 64 {
         return abi::FAILED;
     }
     let Ok(operation) = core::str::from_utf8(unsafe { operation.as_slice() }) else {
         return abi::FAILED;
     };
-    if !operation.starts_with("storage.") {
-        return abi::FAILED;
-    }
     let Ok(args) = core::str::from_utf8(unsafe { args.as_slice() }) else {
         return abi::FAILED;
     };
@@ -401,9 +509,9 @@ unsafe extern "C" fn reply_service(context: *const c_void, output: *mut abi::Ser
     };
 }
 
-pub(super) async fn run(app: &LuaApp) -> Result<(), String> {
+pub(super) async fn run(app: &NativeApp) -> Result<(), String> {
     let root = format!("/data/appdata/{}", app.id);
-    let bytes = read_package(app, root.clone(), image::MAX_BYTES).await?;
+    let bytes = read_package(app, root.clone()).await?;
     if controls_blocked() {
         return Ok(());
     }
@@ -411,6 +519,7 @@ pub(super) async fn run(app: &LuaApp) -> Result<(), String> {
     drop(bytes);
     let session = Session {
         board: Board::new(&app.id),
+        args: &app.args_json,
         wait: Cell::new(None),
         reply: Cell::new(abi::FAILED),
         service_reply: RefCell::new(None),
@@ -446,6 +555,7 @@ pub(super) async fn run(app: &LuaApp) -> Result<(), String> {
     // state while its code and allocator callbacks are still live.
     let stopped = unsafe { (program.entry)(abi::STOP, &api, &mut state) };
     session.board.close();
+    crate::services::feedback::lights::app_release();
     log::info!(
         "native app stop id={} ok={}",
         app.id,

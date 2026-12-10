@@ -7,11 +7,15 @@ const MAGIC: &[u8; 8] = b"DGTSAOT\0";
 const HEADER: usize = 36;
 pub(super) const ABI_VERSION: u32 = 3;
 
-#[cfg(all(feature = "ts-native-app", target_os = "none"))]
+#[cfg(target_os = "none")]
 #[used]
 static EMBEDTS_IMAGE_ABI: &[u8] = b"DANGO_S31_EMBEDTS_ABI3\0";
 const _: () = assert!(ABI_VERSION == 3);
 pub const MAX_BYTES: usize = 256 * 1024;
+
+#[cfg(test)]
+pub(crate) const TEST_IMAGE: &[u8; 40] =
+    b"DGTSAOT\0\x03\0\0\0\0\0\0\0\x04\0\0\0\x04\0\0\0\0\0\0\0\x04\0\0\0\0\0\0\0\x67\x80\0\0";
 
 pub fn is_entry(path: &str) -> bool {
     path.ends_with(".etapp")
@@ -22,10 +26,7 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     Image::parse(bytes).map(|_| ())
 }
 
-#[cfg_attr(
-    not(any(test, all(feature = "ts-native-app", target_os = "none"))),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(test, target_os = "none")), allow(dead_code))]
 pub(super) struct Image<'a> {
     bytes: &'a [u8],
     relocations: &'a [u8],
@@ -86,7 +87,7 @@ impl<'a> Image<'a> {
         })
     }
 
-    #[cfg(any(test, all(feature = "ts-native-app", target_os = "none")))]
+    #[cfg(any(test, target_os = "none"))]
     pub(crate) fn write(&self, output: &mut [u8], base: u32) {
         assert_eq!(output.len(), self.memory);
         let (initialized, bss) = output.split_at_mut(self.bytes.len());

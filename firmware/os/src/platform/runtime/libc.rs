@@ -1,18 +1,7 @@
-//! The C library services the Lua core needs from the firmware.
+//! newlib services for the device filesystem and native C libraries.
 //!
-//! `lua-engine` links newlib's `libc.a`/`libm.a` from the riscv32-esp-elf
-//! toolchain for `snprintf`, `strtod` and the math functions. newlib expects
-//! an operating system underneath; this module is that layer:
-//!
-//! - newlib's `_malloc_r` family (used by newlib itself, e.g. `strtod` on
-//!   long numbers), forwarded to esp-alloc's C `malloc`.
-//! - The process syscalls (`_sbrk_r`, `_kill_r`, ...), which fail with
-//!   `ENOSYS`. File syscalls come from `fs`; this module only adds
-//!   `mosaico_console_write` for stdout/stderr.
-//! - `abort` / `_exit`, which Lua only reaches on an internal panic.
-//!
-//! Lua's own heap does not come through here: it uses `lua_Alloc` on PSRAM
-//! (see `crate::apps::runtime`).
+//! Storage links newlib for C formatting and conversion. Reentrant
+//! allocations use esp-alloc, and files use the filesystem C bridge.
 
 use core::ffi::{c_char, c_int, c_void};
 
@@ -59,7 +48,7 @@ unsafe fn fail(r: *mut c_void, errno: c_int) -> c_int {
     -1
 }
 
-/// stdout/stderr from newlib (Lua's `print`, `io.write`), line-buffered into
+/// stdout/stderr from newlib, line-buffered into
 /// the log. File descriptors and the other file syscalls live in
 /// `fs` (`mosaico_fs_posix.c`), which routes fds 1/2 here.
 #[no_mangle]
@@ -78,7 +67,7 @@ mod console_line {
 
     fn flush(line: &[u8]) {
         let text = core::str::from_utf8(line).unwrap_or("<non-utf8 output>");
-        log::info!("lua> {text}");
+        log::info!("fs> {text}");
     }
 
     pub fn push(bytes: &[u8]) {
@@ -119,7 +108,7 @@ pub extern "C" fn _getpid_r(_r: *mut c_void) -> c_int {
 
 #[no_mangle]
 pub extern "C" fn abort() -> ! {
-    panic!("C abort() (Lua internal panic)");
+    panic!("C abort()");
 }
 #[no_mangle]
 pub extern "C" fn _exit(code: c_int) -> ! {
@@ -136,8 +125,7 @@ extern "C" {
     static mut _impure_ptr: *mut c_void;
 }
 
-/// newlib's per-thread state. Only the Lua task calls into newlib, so the
-/// single global `_impure_ptr` (newlib's own default) is enough.
+/// newlib's default reentrancy object.
 #[no_mangle]
 pub extern "C" fn __getreent() -> *mut c_void {
     unsafe { _impure_ptr }

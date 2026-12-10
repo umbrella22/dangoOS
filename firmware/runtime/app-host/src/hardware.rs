@@ -34,8 +34,8 @@ pub struct HardwareSnapshot {
     pub onboard: OnboardButtons,
 }
 
-/// Fixed six-pixel GRB-strip frame; a request is staged by the Lua handle and
-/// delivered atomically by refresh. A host must reject unavailable hardware.
+/// Output requests for the six-pixel GRB strip and haptic motor.
+/// The host rejects requests when the hardware is unavailable.
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareRequest {
@@ -152,7 +152,7 @@ mod tests {
     }
 }
 
-/// Independent stable button domain, merged by the firmware Lua host.
+/// Independent stable button domain for the two onboard keys.
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]

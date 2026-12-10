@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Push a Lua app to a Mosaico S31 over the USB console, or control apps.
+"""Push a compiled EmbedTS app to a Mosaico S31 over USB, or control apps.
 
     tools/device/console.py bundle-push <bundle-dir> [--run]
     tools/device/console.py fonts-push <bundle-dir> | fonts-status

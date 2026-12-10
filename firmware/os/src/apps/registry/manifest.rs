@@ -58,8 +58,10 @@ pub fn parse_manifest(text: &str, dir_name: &str) -> Result<Manifest, String> {
     if entry.ends_with(".etb") {
         return Err("EmbedTS bytecode is retired. Rebuild the TypeScript source as .etapp".into());
     }
-    let supported_entry = entry.ends_with(".lua") || crate::apps::ts::image::is_entry(&entry);
-    if !relative_path_is_valid(&entry) || !supported_entry {
+    if entry.ends_with(".lua") {
+        return Err("Lua apps are retired. Install an EmbedTS ABI 3 .etapp".into());
+    }
+    if !relative_path_is_valid(&entry) || !crate::apps::ts::image::is_entry(&entry) {
         return Err(format!("bad entry {entry:?}"));
     }
     let icon = string("icon")?;

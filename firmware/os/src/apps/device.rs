@@ -123,15 +123,15 @@ pub fn scan_at_boot(icons: &mut IconCache) -> Registry {
 /// only the built-ins are listed.
 pub fn scan(icons: &mut IconCache) -> Registry {
     let scanned = ::fs::global::with(|vfs| {
-        Ok(Registry::scan(vfs, icons, &mut |line| {
+        Ok(Registry::scan_with_factory(vfs, icons, &mut |line| {
             warn!("apps: {line}")
         }))
     });
     match scanned {
         Ok(reg) => reg,
         Err(e) => {
-            warn!("apps: file system unavailable ({e}), Rust apps only");
-            Registry::default()
+            warn!("apps: file system unavailable ({e})");
+            Registry::factory(icons)
         }
     }
 }

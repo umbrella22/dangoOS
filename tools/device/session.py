@@ -5,7 +5,7 @@ Commands run in order, then --push uploads and runs an app, then logs are
 collected for --seconds. Each serial write has a 20 second timeout.
 Command replies retain console's 20/30 second limits;
 --wait bounds connection retries only, --seconds bounds the final log window.
-Exit: 0 session completed (not Lua/physical acceptance), 1 setup/protocol error,
+Exit: 0 session completed, 1 setup/protocol error,
 2 serial/I/O error or invalid CLI, 130 interrupted. Logs are created exclusively.
 """
 

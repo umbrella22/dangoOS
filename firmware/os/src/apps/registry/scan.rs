@@ -1,48 +1,69 @@
 //! Root traversal, precedence, file reads and launcher ordering.
 use super::{
-    id_is_valid, missing_modules, parse_manifest, AppEntry, IconCache, LuaApp, Manifest, Origin,
-    Registry, MANIFEST, MANIFEST_MAX_BYTES, MAX_APPS, ROOTS, SCAN_MAX_BYTES, SHARED_LUA_DIRS,
+    builtin, id_is_valid, parse_manifest, AppEntry, IconCache, Manifest, NativeApp, Origin,
+    Registry, MANIFEST, MANIFEST_MAX_BYTES, MAX_APPS, ROOTS,
 };
 use ::fs::{Kind, Vfs};
 use alloc::{format, string::String, vec::Vec};
 
 impl Registry {
-    /// Index of the app with `id`.
     pub fn find(&self, id: &str) -> Option<usize> {
         self.apps.iter().position(|a| a.app.id == id)
     }
 
-    /// Scan application roots on `vfs`. `log` receives one line per skipped
-    /// or shadowed app. Missing mounts produce an empty Lua application list.
+    /// Scan an installed system tree. Packaging tools verify the filesystem
+    /// with this entry point so the linked factory apps cannot mask omissions.
     pub fn scan(vfs: &mut Vfs, icons: &mut IconCache, log: &mut dyn FnMut(&str)) -> Registry {
+        Self::scan_roots(vfs, icons, log, false)
+    }
+
+    #[cfg(any(test, target_os = "none"))]
+    pub fn scan_with_factory(
+        vfs: &mut Vfs,
+        icons: &mut IconCache,
+        log: &mut dyn FnMut(&str),
+    ) -> Registry {
+        Self::scan_roots(vfs, icons, log, true)
+    }
+
+    fn scan_roots(
+        vfs: &mut Vfs,
+        icons: &mut IconCache,
+        log: &mut dyn FnMut(&str),
+        factory: bool,
+    ) -> Registry {
         let mut reg = Registry::default();
+        if factory {
+            reg.add_factory(icons);
+        }
         for (root, origin) in ROOTS {
             let Ok(entries) = vfs.read_dir(root) else {
                 continue;
             };
-            let mut names: Vec<String> = entries
+            let mut names: Vec<_> = entries
                 .into_iter()
-                .filter(|e| e.meta.kind == Kind::Dir && !e.name.starts_with('.'))
+                .filter(|e| e.meta.kind == Kind::Dir && id_is_valid(&e.name))
                 .map(|e| e.name)
                 .collect();
             names.sort();
             for name in names {
-                if !id_is_valid(&name) {
-                    continue;
-                }
-                if reg.find(&name).is_some() {
+                let previous = reg.find(&name);
+                if origin == Origin::System && previous.is_some() {
                     log(&format!("app {name} in {root} is shadowed"));
                     continue;
                 }
-                if reg.apps.len() >= MAX_APPS {
+                if previous.is_none() && reg.apps.len() >= MAX_APPS {
                     log(&format!("too many apps, {root}/{name} skipped"));
                     continue;
                 }
                 let dir = format!("{root}/{name}");
                 match load_dir(vfs, &dir, &name, origin, icons) {
-                    Ok(Some(entry)) => reg.apps.push(entry),
+                    Ok(Some(entry)) => match previous {
+                        Some(index) => reg.apps[index] = entry,
+                        None => reg.apps.push(entry),
+                    },
                     Ok(None) => {}
-                    Err(e) => log(&format!("app {dir}: {e}")),
+                    Err(error) => log(&format!("app {dir}: {error}")),
                 }
             }
         }
@@ -50,25 +71,34 @@ impl Registry {
         reg
     }
 
-    /// Runnable apps first (the factory partition carries apps for modules
-    /// this firmware lacks), each group by `order`, then title.
+    fn add_factory(&mut self, icons: &mut IconCache) {
+        for entry in builtin::entries(icons) {
+            if self.apps.len() >= MAX_APPS {
+                break;
+            }
+            if self.find(&entry.app.id).is_none() {
+                self.apps.push(entry);
+            }
+        }
+    }
+
+    pub fn factory(icons: &mut IconCache) -> Self {
+        let mut reg = Self::default();
+        reg.add_factory(icons);
+        reg.sort();
+        reg
+    }
+
     fn sort(&mut self) {
-        self.apps.sort_by(|a, b| {
-            (!a.runnable())
-                .cmp(&!b.runnable())
-                .then(a.order.cmp(&b.order))
-                .then_with(|| a.title.cmp(&b.title))
-        });
+        self.apps
+            .sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
     }
 }
 
 pub(crate) fn read_text(vfs: &mut Vfs, path: &str, max: u32) -> Result<String, String> {
     let meta = vfs.stat(path).map_err(|e| format!("{path}: {e}"))?;
-    if meta.kind != Kind::File {
-        return Err(format!("{path} is not a file"));
-    }
-    if meta.size > max {
-        return Err(format!("{path} is larger than {max} bytes"));
+    if meta.kind != Kind::File || meta.size > max {
+        return Err(format!("{path}: expected a file of at most {max} bytes"));
     }
     let bytes = vfs
         .read_file_exact(path, meta.size as usize)
@@ -81,24 +111,32 @@ fn manifest(vfs: &mut Vfs, dir: &str, id: &str) -> Result<Manifest, String> {
     parse_manifest(&text, id)
 }
 
-fn entry_file(vfs: &mut Vfs, dir: &str, manifest: &Manifest) -> Result<(String, u32), String> {
-    let path = format!("{dir}/{}", manifest.entry);
-    match vfs.stat(&path) {
-        Ok(meta) if meta.kind == Kind::File => Ok((path, meta.size)),
-        _ => Err(format!("entry {path} missing")),
+pub(crate) fn read_native(vfs: &mut Vfs, entry: &str) -> Result<Vec<u8>, String> {
+    use crate::apps::ts::image::{validate, MAX_BYTES};
+    let meta = vfs.stat(entry).map_err(|e| format!("entry {entry}: {e}"))?;
+    if meta.kind != Kind::File || meta.size as usize > MAX_BYTES {
+        return Err(format!("invalid S31 App file {entry}"));
     }
+    let bytes = vfs
+        .read_file_exact(entry, meta.size as usize)
+        .map_err(|e| format!("S31 App read: {e}"))?;
+    validate(&bytes)?;
+    Ok(bytes)
 }
 
-/// Look up a single package. Uninstall addresses the downloaded copy, including
-/// a hidden one. Clear-data follows the visible app when two roots share an id.
+/// Uninstall addresses a valid downloaded package, including a hidden one.
+/// Clear-data follows launcher precedence.
 pub(crate) fn installed_origin(vfs: &mut Vfs, id: &str, removing: bool) -> Option<Origin> {
     let mut hidden = None;
     for (root, origin) in ROOTS {
+        if origin == Origin::System && builtin::contains(id) {
+            return Some(Origin::System);
+        }
         let dir = format!("{root}/{id}");
         let Ok(package) = manifest(vfs, &dir, id) else {
             continue;
         };
-        if entry_file(vfs, &dir, &package).is_ok() {
+        if read_native(vfs, &format!("{dir}/{}", package.entry)).is_ok() {
             if removing || package.visible {
                 return Some(origin);
             }
@@ -119,43 +157,15 @@ fn load_dir(
     if !m.visible {
         return Ok(None);
     }
-    let (entry, size) = entry_file(vfs, dir, &m)?;
-    let is_lua = entry.ends_with(".lua");
-    let source = if is_lua {
-        scan_prefix(vfs, &entry, size)
-    } else {
-        String::new()
-    };
-    let entry_dir = entry.rsplit_once('/').map(|(d, _)| d).unwrap_or(dir);
-    let mut missing = missing_modules(&source, &mut |module| {
-        let rel = module.replace('.', "/");
-        core::iter::once(entry_dir).chain(SHARED_LUA_DIRS).any(|d| {
-            is_file(vfs, &format!("{d}/{rel}.lua")) || is_file(vfs, &format!("{d}/{rel}/init.lua"))
-        })
-    });
-    let runnable = if is_lua {
-        cfg!(feature = "lua-engine")
-    } else {
-        cfg!(feature = "ts-native-app")
-    };
-    if !runnable {
-        missing.insert(
-            0,
-            if is_lua {
-                "engine:lua".into()
-            } else {
-                "engine:ts".into()
-            },
-        );
-    }
+    let entry = format!("{dir}/{}", m.entry);
+    read_native(vfs, &entry)?;
     let icon = m.icon.as_ref().and_then(|icon| {
-        let path = format!("{dir}/{icon}");
-        let bytes = vfs.read_file(&path).ok()?;
+        let bytes = vfs.read_file(&format!("{dir}/{icon}")).ok()?;
         icons.get(&bytes)
     });
     Ok(Some(AppEntry {
         title: m.display_name.unwrap_or_else(|| m.id.clone()),
-        app: LuaApp {
+        app: NativeApp {
             id: m.id,
             entry,
             args_json: m.args_json,
@@ -164,29 +174,5 @@ fn load_dir(
         origin,
         dir: dir.into(),
         icon,
-        missing,
     }))
-}
-
-fn is_file(vfs: &mut Vfs, path: &str) -> bool {
-    matches!(vfs.stat(path), Ok(m) if m.kind == Kind::File)
-}
-
-/// The start of the entry script, for [`missing_modules`].
-fn scan_prefix(vfs: &mut Vfs, path: &str, size: u32) -> String {
-    let Ok(fd) = vfs.open(path, ::fs::OpenFlags::READ) else {
-        return String::new();
-    };
-    let mut buf = alloc::vec![0u8; size.min(SCAN_MAX_BYTES) as usize];
-    let mut len = 0;
-    while len < buf.len() {
-        match vfs.read(fd, &mut buf[len..]) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => len += n,
-        }
-    }
-    let _ = vfs.close(fd);
-    buf.truncate(len);
-    String::from_utf8(buf)
-        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }

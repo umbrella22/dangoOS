@@ -1,4 +1,4 @@
-//! Logical routes. Lua identities are stable across registry rescans; indices
+//! Logical routes. EmbedTS identities are stable across registry rescans; indices
 //! are resolved only when constructing a launcher or foreground page.
 use super::gesture::SystemGesture;
 use crate::apps::{lifecycle::uninstall::Identity, registry::Registry};
@@ -13,8 +13,8 @@ pub enum Route {
     Timer,
     Camera,
     Voice,
-    Lua(Identity),
-    UnavailableLua,
+    External(Identity),
+    UnavailableExternal,
 }
 impl Route {
     pub fn page(self, registry: &Registry) -> Page {
@@ -28,12 +28,12 @@ impl Route {
             Self::Voice => Page::App(AppId::Voice),
             // Running/reload follows the stable id, including a valid data
             // override. Launcher and management check the captured origin.
-            Self::Lua(identity) => Page::App(AppId::Lua(
+            Self::External(identity) => Page::App(AppId::External(
                 registry
                     .find(identity.id())
                     .map_or(u8::MAX, |index| index as u8),
             )),
-            Self::UnavailableLua => Page::App(AppId::Lua(u8::MAX)),
+            Self::UnavailableExternal => Page::App(AppId::External(u8::MAX)),
         }
     }
     pub fn after(self, gesture: SystemGesture) -> Self {
@@ -50,7 +50,7 @@ impl Route {
     }
 }
 
-/// The apps: the native ones, then the Lua apps of the [`registry`] by their
+/// The apps: the native ones, then the EmbedTS apps of the [`registry`] by their
 /// index there (the launcher lists them in that order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppId {
@@ -59,7 +59,7 @@ pub enum AppId {
     Timer,
     Camera,
     Voice,
-    Lua(u8),
+    External(u8),
 }
 
 impl AppId {
@@ -74,7 +74,7 @@ impl AppId {
             AppId::Timer => "计时器",
             AppId::Camera => "相机",
             AppId::Voice => "语音",
-            AppId::Lua(_) => "Lua",
+            AppId::External(_) => "EmbedTS",
         }
     }
 
@@ -86,14 +86,14 @@ impl AppId {
             AppId::Timer => "app-timer",
             AppId::Camera => "app-camera",
             AppId::Voice => "app-voice",
-            AppId::Lua(_) => "app-lua",
+            AppId::External(_) => "app-external",
         }
     }
 
-    /// The registry index, for Lua apps.
-    pub const fn lua_index(self) -> Option<usize> {
+    /// The registry index, for EmbedTS apps.
+    pub const fn external_index(self) -> Option<usize> {
         match self {
-            AppId::Lua(i) => Some(i as usize),
+            AppId::External(i) => Some(i as usize),
             _ => None,
         }
     }

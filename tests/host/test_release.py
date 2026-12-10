@@ -61,7 +61,7 @@ class ReleaseTests(unittest.TestCase):
         cls.recovery = application(marker=False, project="dango-recovery")
         cls.loader_receipt = {"sha256": API.sha(cls.bootloader), "layout": "S31ONE03",
                               "idf_revision": (ROOT / "firmware/boot/loader/idf-revision.txt").read_text().strip()}
-        cls.app = application()
+        cls.app = application(embedts_abi=3)
         cls.system = b"synthetic-system".ljust(API.SYSTEM_BYTES, b"\xff")
         cls.full, cls.components, cls.rows, cls.info = API.assemble(
             cls.bootloader, cls.recovery, cls.app, cls.system, cls.table, "0.3.0")
@@ -76,6 +76,8 @@ class ReleaseTests(unittest.TestCase):
                     "application": self.info,
                     "images": {"main": {"file": stem + "-main.bin", "bytes": len(self.app), "sha256": API.sha(self.app)},
                                "full": {"file": stem + "-full.bin", "bytes": len(full), "sha256": API.sha(full), "flash_offset": 0}}}
+        alias = API.embedts_artifact(self.app, "0.3.0", stem)
+        manifest["images"]["embedts"] = alias
         resources = {}
         if skins:
             binary = b"synthetic independent NAND skin"
@@ -90,7 +92,7 @@ class ReleaseTests(unittest.TestCase):
                               "tools/main_image.py": b"# image validator", "tools/recovery.py": b"# rescue", "requirements.txt": b"pyserial==3.5\n"})
         if mutate:
             mutate(manifest)
-        files = {stem + "-main.bin": self.app, stem + "-full.bin": full, "manifest.json": API.json_bytes(manifest),
+        files = {alias["file"]: self.app, stem + "-main.bin": self.app, stem + "-full.bin": full, "manifest.json": API.json_bytes(manifest),
                  "INSTALL.md": b"Synthetic install instructions\n"}
         for mode in ("main", "full"):
             name = stem + f"-{mode}.bin"
@@ -138,7 +140,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(item["file"], stem + "-embedts-main.bin")
         self.assertEqual(item["sha256"], API.sha(payload))
         self.assertEqual(item["abi"], 3)
-        for payload in (self.app, application(embedts_abi=2)):
+        for payload in (application(), application(embedts_abi=2)):
             with self.assertRaisesRegex(ValueError, "ABI marker"):
                 API.embedts_artifact(payload, "0.3.0", stem)
 

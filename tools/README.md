@@ -5,7 +5,7 @@
 | 位置 | 用途 |
 | --- | --- |
 | `app-pack/` | Rust 应用、字体、system 镜像与皮肤打包 |
-| `build_apps.py` | 从 `apps/builtin/` 导出正式 Lua 应用集 |
+| `build_apps.py` | 调用 EmbedTS 构建器生成 ABI 3 应用包 |
 | `agent/` | Responses 桥接、模型接口及技能存储 |
 | `check.sh` | workspace、应用包、Python、驱动、固件和 ROM 符号检查 |
 | `check/drivers.sh` | 独立 Rust 驱动测试 |

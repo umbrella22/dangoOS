@@ -41,10 +41,10 @@
 //! switching haptics on buzzes once. A finished countdown buzzes and opens
 //! the timer page.
 //!
-//! Lua apps (Snake, 2048) are pages too: opening one starts the script in
-//! the Lua task, leaving it stops the script. Once the script opens the
+//! EmbedTS apps (Snake, 2048) run in the foreground app task while their
+//! page is active. Once an app opens the
 //! display, LVGL stops rendering that page and the script's presented
-//! rectangles are copied into the shadow instead ([`lua::take_frame`]);
+//! rectangles are copied into the shadow instead ([`foreground::take_frame`]);
 //! touches that are not edge swipes go to the script.
 //!
 //! Launcher <-> app switches frames.slide ([`crate::shell::navigation::transition`]): the
@@ -81,7 +81,7 @@ use {
 use {crate::shell::navigation::transition, crate::shell::navigation::transition::Direction};
 
 use {
-    crate::apps::device as apps, crate::apps::runtime as lua,
+    crate::apps::device as apps, crate::apps::runtime as foreground,
     crate::companion::skins::device as skins, crate::services::display::plane,
     crate::services::display::plane::Frame, crate::services::display::plane::PlaneJob,
     crate::services::display::plane::PlaneUi, crate::services::feedback::haptic,
@@ -259,7 +259,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
                 Some("camera active")
             } else if app.page() != Page::Home
                 || frames.slide != Slide::Idle
-                || lua::active_or_pending()
+                || foreground::active_or_pending()
             {
                 Some("standby requires idle Home")
             } else if app.management_busy()
@@ -313,7 +313,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
         // Reserve protection outranks OTA/candidate windows and every app.
         // The bootloader's static splash precedes application UI startup.
         if buttons::low_battery_requested() {
-            lua::stop();
+            foreground::stop();
             foreground_ui.release();
             if app.screen() != Screen::LowBattery {
                 app.show_low_battery();
@@ -350,7 +350,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
             foreground_ui.release();
             while INPUT.try_receive().is_ok() {}
             while SENSOR_EVENTS.try_receive().is_ok() {}
-            // Installation retains only the native progress view. Lua and the
+            // Installation retains only the native progress view. Foreground apps and the
             // resident behavior remain paused while NOR writes yield.
             if crate::services::update::task::busy() && !port.is_busy() {
                 let update = crate::services::update::task::snapshot();
@@ -598,12 +598,12 @@ pub async fn ui_task(mut plane: PlaneUi) {
                 ui.mark_dirty();
             }
         }
-        // A Lua app that ended by itself (finished or failed) leaves its page.
-        if lua::take_ended() && is_lua_page(app.page()) {
+        // An EmbedTS app that ended by itself (finished or failed) leaves its page.
+        if foreground::take_ended() && is_external_page(app.page()) {
             app.go(Page::Launcher);
             ui.mark_dirty();
         }
-        // Terminal shutdown is the sole page-rule override: stop any Lua app,
+        // Terminal shutdown is the sole page-rule override: stop any EmbedTS app,
         // show Sleep on Home, and ignore queued navigation until power is cut.
         if buttons::shutdown_requested() {
             if app.page() != Page::Home {
@@ -632,13 +632,14 @@ pub async fn ui_task(mut plane: PlaneUi) {
         last_route = app.route();
         let preferences = settings_sync.poll(&mut app, &mut ui, port.is_busy(), &mut frames, radio);
 
-        if lua::take_lvgl_release() || !is_lua_page(app.page()) || buttons::shutdown_requested() {
+        if foreground::take_lvgl_release()
+            || !is_external_page(app.page())
+            || buttons::shutdown_requested()
+        {
             native::release(&mut foreground_ui);
         }
         if frames.slide == Slide::Idle {
-            if foreground_ui.has_pending() {
-                native::resume(&mut foreground_ui);
-            } else if let Some(command) = lua::take_lvgl_command() {
+            if let Some(command) = foreground::take_lvgl_command() {
                 native::execute(&mut foreground_ui, command);
             }
         }
@@ -728,32 +729,28 @@ pub async fn ui_task(mut plane: PlaneUi) {
         let deadline = Instant::now() + UI_PERIOD;
 
         let mut window = crate::apps::native_ui::RpcWindow::until(deadline.as_micros());
-        let mut return_to_main = frames.slide == Slide::Idle && foreground_ui.has_pending();
+        let mut return_to_main = false;
         if !return_to_main
             && frames.slide == Slide::Idle
-            && is_lua_page(app.page())
-            && !lua::screen_open()
+            && is_external_page(app.page())
+            && !foreground::screen_open()
         {
             while window.available(Instant::now().as_micros()) {
-                match select(Timer::at(deadline), lua::wait_lvgl_ready()).await {
+                match select(Timer::at(deadline), foreground::wait_lvgl_ready()).await {
                     Either::First(()) => break,
                     Either::Second(()) => {
                         // Stop/release are only observed here, never consumed.
                         // The outer loop owns teardown and page transitions.
-                        if lua::lvgl_cleanup_pending()
+                        if foreground::lvgl_cleanup_pending()
                             || buttons::shutdown_requested()
                             || crate::services::update::boot::device::active()
                         {
                             return_to_main = true;
                             break;
                         }
-                        if let Some(command) = lua::take_lvgl_command() {
+                        if let Some(command) = foreground::take_lvgl_command() {
                             native::execute(&mut foreground_ui, command);
                             window.completed();
-                            if foreground_ui.has_pending() {
-                                return_to_main = true;
-                                break;
-                            }
                         }
                     }
                 }
@@ -777,7 +774,7 @@ mod native;
 mod settings;
 mod startup;
 mod voice;
-use crate::shell::lifecycle::is_lua_page;
+use crate::shell::lifecycle::is_external_page;
 use app_requests::apply_apps_request;
 
 use frames::Slide;

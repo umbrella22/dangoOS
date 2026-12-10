@@ -19,7 +19,7 @@ print(pathlib.Path(packages[0]["manifest_path"]).parent / "ld/esp32s31/rom")
 ')
 [ -d "$ROM" ] || { echo "resolved esp-rom-sys ROM scripts not found" >&2; exit 2; }
 NM=${NM:-$(command -v riscv32-esp-elf-nm || echo ~/esp-tools/riscv32-esp-elf/bin/riscv32-esp-elf-nm)}
-BUILD=target/riscv32imafc-unknown-none-elf/release/build
+BUILD=${CARGO_TARGET_DIR:-target}/riscv32imafc-unknown-none-elf/release/build
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -27,7 +27,7 @@ sed -nE 's/^[[:space:]]*(PROVIDE[[:space:]]*\([[:space:]]*)?([A-Za-z_][A-Za-z0-9
     "$ROM"/*.ld | sort -u > "$tmp/rom"
 shopt -s nullglob
 libs=()
-for package in fs app-host lua-engine esp-bluedroid; do
+for package in fs app-host esp-bluedroid; do
     libs+=("$BUILD/$package"-*/out/*.a "$BUILD/$package"/*/out/*.a)
 done
 (( ${#libs[@]} )) || { echo "no C libraries under $BUILD; run cargo fw first" >&2; exit 2; }

@@ -229,8 +229,8 @@ impl Bmi270 {
         Ok(frames)
     }
 
-    /// Auxiliary measurements for the Lua snapshot. No status register is
-    /// read from Lua; this runs solely in the owning sensor task.
+    /// Auxiliary measurements for the app snapshot. No status register is
+    /// read by the app; this runs solely in the owning sensor task.
     pub async fn read_aux(&mut self) -> Result<(i16, u32, u8), &'static str> {
         let mut temperature = [0; 2];
         let mut time = [0; 3];

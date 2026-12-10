@@ -11,9 +11,7 @@ name = "os"
 path = "src/lib.rs"
 
 [features]
-default = ["dual-core-ui", "lua-engine"]
-lua-engine = ["dep:lua-engine"]
-ts-native-app = ["app-host/graphics", "dep:embedts-ui-rslvgl", "dep:libm"]
+default = ["dual-core-ui"]
 # Device binary only; integration tests build the host library.
 firmware = []
 # RGB888 native controls and BGR888 panel input; RGB565 remains available for A/B.
@@ -25,7 +23,7 @@ display-clock-53mhz = ["board-s31/display-clock-53mhz"]
 display-low-latency = []
 # Native LVGL memory-panel simulator, without device HAL or peripherals.
 display-simulator = []
-# Core1 UI/app executor. Single-core builds explicitly select one engine with no defaults.
+# Core1 UI/app executor. Single-core builds use --no-default-features.
 dual-core-ui = []
 # Opt-in native UI diagnostics, strict properties and update metrics.
 ui-validation = ["rs_lvgl_ui/diagnostics", "rs_lvgl_ui/strict-properties", "rs_lvgl_ui/update-metrics"]
@@ -38,7 +36,6 @@ required-features = ["ui-validation"]
 
 [[example]]
 name = "screenshots"
-required-features = ["lua-engine"]
 
 [[example]]
 name = "display_pipeline"
@@ -57,7 +54,8 @@ sha2 = { version = "0.10", default-features = false }
 # RFC 6455 upgrade digest and PCM transport encoding (no_std).
 md-5 = { version = "0.10", default-features = false }
 log.workspace = true
-libm = { version = "0.2", optional = true }
+libm = "0.2"
+serde = { version = "1", default-features = false, features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 embedded-io = { version = "0.7", default-features = false }
 embedded-io-async = { version = "0.7", default-features = false }
@@ -67,13 +65,13 @@ critical-section.workspace = true
 # gated.
 rs_lvgl.workspace = true
 rs_lvgl_ui.workspace = true
-app-host = { path = "../runtime/app-host" }
-embedts-ui-rslvgl = { path = "../../vendor/embedts-ui-rslvgl", optional = true }
+app-host = { path = "../runtime/app-host", features = ["graphics", "serde"] }
+embedts-ui-rslvgl = { path = "../../vendor/embedts-ui-rslvgl" }
 jpeg-encoder = { version = "0.7.1", default-features = false }
-lua-engine = { path = "../runtime/lua-engine", optional = true }
 fs = { path = "../storage" }
 
 [build-dependencies]
+serde_json = "1"
 sha2 = { version = "0.10", default-features = false }
 
 [target.'cfg(target_os = "none")'.dependencies]
@@ -109,7 +107,6 @@ rustls-rustcrypto = { git = "https://github.com/RustCrypto/rustls-rustcrypto", r
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 # The icon asset generator reads the original LVGL glyphs on the host.
 rs_lvgl_ui = { workspace = true, features = ["font-montserrat-48"] }
-lua-engine = { path = "../runtime/lua-engine" }
 rlsf = { version = "0.2", features = ["unstable", "free-list-stats"] }
 # Exercise the firmware runner with real DHCP and a manually advanced clock.
 embassy-net = { version = "0.8", default-features = false, features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }

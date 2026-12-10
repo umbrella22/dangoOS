@@ -33,7 +33,7 @@ def inventory(root):
 def application(root):
     root = Path(root)
     report = json.loads((root / "bundle.json").read_bytes())
-    require(report.get("schema") == 1 and report.get("kind") in ("dango-lua-application", "embedts-application"),
+    require(report.get("schema") == 1 and report.get("kind") == "embedts-application",
             "unsupported application bundle")
     identity = report.get("id")
     require(isinstance(identity, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,63}", identity), "invalid bundle id")
@@ -43,11 +43,13 @@ def application(root):
     require(manifest.get("schema_version") == 1 and manifest.get("id") == identity,
             "application identity mismatch")
     entry = manifest.get("entry")
-    native = isinstance(entry, str) and entry.endswith(".etapp")
-    require(isinstance(entry, str) and (native or entry.endswith(".lua"))
+    require(isinstance(entry, str) and entry.endswith(".etapp")
             and report["files"].get(entry, {}).get("kind") == "file", "application entry missing")
-    expected_kind = "embedts-application" if native else "dango-lua-application"
-    require(report["kind"] == expected_kind, "application engine kind mismatch")
+    payload = (root / "payload" / entry).read_bytes()
+    require(36 <= len(payload) <= 256 * 1024 and payload.startswith(b"DGTSAOT\0\x03\0\0\0"),
+            "application entry must be an EmbedTS ABI 3 image")
+    require(not any(name.endswith((".lua", ".ts", ".etb", ".s31app")) for name in report["files"]),
+            "application payload contains source or a retired format")
     return report
 
 

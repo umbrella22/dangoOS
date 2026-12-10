@@ -3,7 +3,7 @@
 CO5300 使用 40 MHz 四线 SDR QSPI。默认固件采用 RGB565；`display-rgb888`
 构建使原生 LVGL 使用 RGB888 绘制，并以 BGR888 字节存储 shadow、snapshot 和面板输入。
 设置页滑块等原生控件保留 24 位颜色精度，上传只覆盖发生变化的区域。
-Home、Lua framebuffer、相机及既有 RGB565 图片继续提供 RGB565 像素，在 shadow 或
+Home、EmbedTS framebuffer、相机及既有 RGB565 图片继续提供 RGB565 像素，在 shadow 或
 驱动边界编码为所选面板格式；扩展到 RGB888 不会恢复这些来源已经丢失的颜色精度。
 
 显示源在整个上传过程中保持不可变。LVGL 的 PARTIAL 绘制块可以在复制结束后复用，
@@ -11,7 +11,7 @@ shadow 和 snapshot 必须等到对应屏幕租约释放后才能重写。常规
 `rs_lvgl / rs_lvgl_sys / rs_lvgl_ui / rs_lvgl_codegen 0.8.0`，来自 crates.io。
 历史 40 / 53.3 MHz 对照采用的本地上游快照及其依赖边界保留在对应测量节。
 
-团子行为在 Rust 运行时中处理传感器、触摸与计时器，随固件更新；前台 Lua/TS 应用引擎独立选择。下文旧阶段的 Lua 大脑耗时仅适用于相应历史制品。
+当前团子行为由 Rust 运行时处理传感器、触摸与计时器，前台应用使用 EmbedTS。下文的 Lua 测量引用当时的固件。
 
 ## 运行路径与边界
 

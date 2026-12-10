@@ -1,7 +1,7 @@
 //! Flash file systems behind `fs`.
 //!
 //! - `/system`: the LittleFS NOR partition (`system`, subtype 0x83), mounted
-//!   read-only. It carries packaged Lua apps and the complete default skin.
+//!   read-only. It carries packaged apps and UI fonts.
 //! - `/data`: the SPI NAND volume, installed by `nand::volume` after NOR init;
 //!   `/nand` aliases that same filesystem. There is no writable NOR data tail.
 //!

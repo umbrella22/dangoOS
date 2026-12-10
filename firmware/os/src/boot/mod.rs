@@ -22,7 +22,7 @@ use esp_rtos::embassy::InterruptExecutor;
 use log::{info, warn};
 
 #[cfg(not(feature = "dual-core-ui"))]
-use crate::apps::runtime as lua;
+use crate::apps::runtime as foreground;
 #[cfg(not(feature = "dual-core-ui"))]
 use crate::shell::runtime as ui;
 use {
@@ -334,7 +334,7 @@ pub async fn run(spawner: Spawner) {
     #[cfg(not(feature = "dual-core-ui"))]
     {
         spawner.spawn(ui::ui_task(plane_ui).unwrap());
-        spawner.spawn(lua::app_task().unwrap());
+        spawner.spawn(foreground::app_task().unwrap());
         info!("UI/app executor on Core0 (single-core mode)");
     }
     #[cfg(feature = "dual-core-ui")]

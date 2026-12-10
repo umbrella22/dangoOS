@@ -12,7 +12,7 @@ use crate::Errno;
 
 /// First file descriptor handed out (0-2 are stdin/stdout/stderr).
 pub const FIRST_FD: i32 = 3;
-/// Open files at once (Lua scripts plus a push in progress).
+/// Maximum number of simultaneously open files.
 pub const MAX_FILES: usize = 16;
 
 struct Mount {

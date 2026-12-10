@@ -132,6 +132,32 @@ impl Graphics {
         output(self.screen()?.begin(clear))
     }
 
+    pub(super) fn photo(
+        &mut self,
+        x: i32,
+        y: i32,
+        frame: &app_host::image::Frame,
+    ) -> Result<(), HostError> {
+        output(self.screen()?.bitmap(
+            x,
+            y,
+            frame.width,
+            frame.height,
+            0,
+            &frame.pixels,
+            app_host::graphics::BitmapOptions {
+                mode: 0,
+                width: frame.width.into(),
+                height: frame.height.into(),
+                source_x: 0,
+                source_y: 0,
+                source_width: frame.width.into(),
+                source_height: frame.height.into(),
+                opacity: 255,
+            },
+        ))
+    }
+
     pub(super) fn text_default_font(
         &mut self,
         x: i32,

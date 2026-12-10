@@ -1,4 +1,4 @@
-//! Shared app management contract. Callers must stop/drop the VM before `execute`.
+//! Shared app management contract. Callers must stop the app before `execute`.
 //! `.trash/<id>` is the durable intent: recovery always clears both body and data.
 use crate::apps::registry::{id_is_valid, installed_origin, Origin};
 use ::fs::{Errno, Vfs};
@@ -80,7 +80,7 @@ pub fn resolve_operation(vfs: &mut Vfs, id: &str, removing: bool) -> Result<Oper
         resolve(vfs, id).map(Operation::Clear)
     }
 }
-/// Must run with exclusive management ownership, after the VM drop ack.
+/// Must run with exclusive management ownership, after the app stop acknowledgment.
 pub fn execute(vfs: &mut Vfs, op: Operation) -> Result<(), String> {
     let expected = op.identity();
     if resolve_operation(vfs, expected.id(), matches!(op, Operation::Remove(_)))? != op {
@@ -163,13 +163,16 @@ mod tests {
         v.write_file(
             &format!("{dir}/launcher.json"),
             format!(
-                r#"{{"schema_version":1,"id":"{id}","entry":"main.lua","display_name":"Test"}}"#
+                r#"{{"schema_version":1,"id":"{id}","entry":"main.etapp","display_name":"Test"}}"#
             )
             .as_bytes(),
         )
         .unwrap();
-        v.write_file(&format!("{dir}/main.lua"), b"return 1")
-            .unwrap();
+        v.write_file(
+            &format!("{dir}/main.etapp"),
+            crate::apps::ts::image::TEST_IMAGE,
+        )
+        .unwrap();
     }
     fn data(v: &mut Vfs, id: &str) {
         v.create_dir_all(&format!("/data/appdata/{id}")).unwrap();
@@ -201,7 +204,7 @@ mod tests {
         app(&mut v, "data", id);
         v.write_file(
             "/data/apps/fixture/launcher.json",
-            br#"{"schema_version":1,"id":"fixture","entry":"main.lua","visible":false}"#,
+            br#"{"schema_version":1,"id":"fixture","entry":"main.etapp","visible":false}"#,
         )
         .unwrap();
         let hidden = resolve(&mut v, id).unwrap();
@@ -211,13 +214,13 @@ mod tests {
         let factory = resolve(&mut v, id).unwrap();
         assert_eq!(factory.origin, Origin::System);
         assert!(execute(&mut v, Operation::Remove(factory)).is_err());
-        assert!(v.stat("/data/apps/fixture/main.lua").is_ok());
+        assert!(v.stat("/data/apps/fixture/main.etapp").is_ok());
         let remove_download = resolve_operation(&mut v, id, true).unwrap();
         assert_eq!(remove_download, Operation::Remove(hidden));
         execute(&mut v, Operation::Clear(factory)).unwrap();
         execute(&mut v, remove_download).unwrap();
         assert_eq!(v.stat("/data/apps/fixture"), Err(Errno::NOENT));
-        assert!(v.stat("/system/apps/fixture/main.lua").is_ok());
+        assert!(v.stat("/system/apps/fixture/main.etapp").is_ok());
     }
     #[test]
     fn system_and_data_clear_preserve_body() {
@@ -255,7 +258,7 @@ mod tests {
         v.rename("/data/apps/pending", "/data/apps/.trash/pending")
             .unwrap();
         v.create_dir_all("/data/apps/.incoming/pending").unwrap();
-        v.write_file("/data/apps/.incoming/pending/main.lua", b"stale")
+        v.write_file("/data/apps/.incoming/pending/main.etapp", b"stale")
             .unwrap();
         recover(&mut v).unwrap();
         recover(&mut v).unwrap();

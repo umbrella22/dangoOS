@@ -61,12 +61,8 @@ impl Release {
         }
         let value: serde_json::Value =
             serde_json::from_slice(bytes).map_err(|_| "manifest JSON")?;
-        let (application, ota, suffix) = if cfg!(feature = "ts-native-app") {
-            let image = &value["images"]["embedts"];
-            (image, image, "embedts-main")
-        } else {
-            (&value["application"], &value["images"]["main"], "main")
-        };
+        let application = &value["application"];
+        let ota = &value["images"]["main"];
         if value["schema"].as_u64() != Some(2)
             || value["project"] != "dangoOS"
             || value["chip"] != "esp32s31"
@@ -82,7 +78,7 @@ impl Release {
         if value["tag"] != format!("v{version}") || application["version"] != version {
             return Err("release version mismatch");
         }
-        let filename = format!("dangoOS-v{version}-esp32s31-{suffix}.bin");
+        let filename = format!("dangoOS-v{version}-esp32s31-main.bin");
         if ota["file"] != filename {
             return Err("release image name");
         }
@@ -196,16 +192,11 @@ mod tests {
         let release = Release::parse(&serde_json::to_vec(&value).unwrap(), &url).unwrap();
         assert!(release.newer_than("0.2.9").unwrap());
         assert!(!release.newer_than("1.0.0").unwrap());
-        let (image, filename, hash) = if cfg!(feature = "ts-native-app") {
-            ("embedts", "dangoOS-v0.10.0-esp32s31-embedts-main.bin", 0xcd)
-        } else {
-            ("main", "dangoOS-v0.10.0-esp32s31-main.bin", 0xab)
-        };
-        assert_eq!(release.sha256, [hash; 32]);
+        assert_eq!(release.sha256, [0xab; 32]);
         assert!(release
             .image
             .path
-            .ends_with(&format!("/v0.10.0/{filename}")));
+            .ends_with("/v0.10.0/dangoOS-v0.10.0-esp32s31-main.bin"));
         for (field, bad) in [
             ("layout", "MOSAICO_S31_AB_LAYOUT_V1"),
             ("chip", "esp32s3"),
@@ -216,9 +207,12 @@ mod tests {
             assert!(Release::parse(&serde_json::to_vec(&copy).unwrap(), &url).is_err());
         }
         let mut wrong_image = value.clone();
-        wrong_image["images"].as_object_mut().unwrap().remove(image);
+        wrong_image["images"]
+            .as_object_mut()
+            .unwrap()
+            .remove("main");
         assert!(Release::parse(&serde_json::to_vec(&wrong_image).unwrap(), &url).is_err());
-        value["images"][image]["bytes"] = (boot_contract::MAIN_BYTES + 1).into();
+        value["images"]["main"]["bytes"] = (boot_contract::MAIN_BYTES + 1).into();
         assert!(Release::parse(&serde_json::to_vec(&value).unwrap(), &url).is_err());
     }
     #[test]

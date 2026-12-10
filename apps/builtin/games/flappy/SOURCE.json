@@ -9,7 +9,7 @@
     "assets/icon.jpg": "c26208a51afc68518e9a9b96d58de4330ba7badb24a0fa86b70fd208a0c1d9f0"
   },
   "changes": [
-    "Directory and application id normalized",
-    "Entry script renamed to scripts/main.lua; Lua source bytes unchanged"
+    "App ID and launcher icon retained",
+    "Game ported to TypeScript for EmbedTS ABI 3"
   ]
 }

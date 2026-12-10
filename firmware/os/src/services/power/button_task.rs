@@ -1,5 +1,5 @@
 //! GPIO7/61 low-active buttons and GPIO57 open-drain power latch.
-//! Owns all three pins; independent of I2C/slot probing and Lua lifetime.
+//! Owns all three pins; independent of I2C/slot probing and foreground app lifetime.
 use app_host::OnboardButtons;
 use core::{
     cell::RefCell,

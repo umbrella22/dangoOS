@@ -1,4 +1,4 @@
-//! Owned framebuffer and fonts backed by the same raster kernels as Lua.
+//! Owned framebuffer and fonts backed by the app-host raster kernels.
 use crate::esp_err;
 use alloc::{ffi::CString, vec::Vec};
 use core::{

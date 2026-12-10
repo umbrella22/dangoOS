@@ -33,7 +33,7 @@ pub fn reaches_fox_off_home(kind: &crate::companion::behavior::affect::EventKind
     )
 }
 
-pub use crate::apps::registry::LuaApp;
+pub use crate::apps::registry::NativeApp;
 
 /// Read-only facts for the "about" row, refreshed by the device task.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,12 +151,12 @@ mod tests {
     }
 
     #[test]
-    fn lua_apps_are_registry_indices() {
-        assert_eq!(AppId::Lua(3).lua_index(), Some(3));
-        assert_eq!(AppId::Timer.lua_index(), None);
-        assert!(Page::App(AppId::Lua(0)).is_lvgl());
+    fn external_apps_are_registry_indices() {
+        assert_eq!(AppId::External(3).external_index(), Some(3));
+        assert_eq!(AppId::Timer.external_index(), None);
+        assert!(Page::App(AppId::External(0)).is_lvgl());
         assert_eq!(
-            Page::App(AppId::Lua(1)).after(SystemGesture::Back),
+            Page::App(AppId::External(1)).after(SystemGesture::Back),
             Page::Launcher
         );
     }

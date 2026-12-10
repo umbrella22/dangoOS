@@ -42,7 +42,7 @@ fn main() {
     if target_os == "none" {
         // newlib from the riscv32-esp-elf toolchain, matching -march/-mabi.
         // Linked here, after this crate's archive, so the syscalls below win
-        // over newlib's stubs (lua-engine depends on this crate).
+        // over newlib's stubs.
         let cc = build.get_compiler();
         let mut args: Vec<String> = Vec::new();
         for arg in cc.args() {

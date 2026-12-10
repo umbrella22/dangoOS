@@ -6,7 +6,7 @@ use crate::shell::messages::AppMsg;
 
 use crate::shell::components::page::*;
 use crate::shell::theme::tokens::*;
-/// Terminal battery warning, independent of mounted apps, skins and Lua.
+/// Terminal battery warning, independent of mounted apps and skins.
 pub(crate) fn low_battery() -> View<AppMsg> {
     rs_lvgl_ui::container()
         .key(Key::Named("low-battery-root"))

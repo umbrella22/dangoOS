@@ -5,11 +5,6 @@ edition.workspace = true
 authors.workspace = true
 publish = false
 
-[features]
-default = ["lua-engine"]
-lua-engine = ["os/lua-engine"]
-ts-native-app = ["os/ts-native-app"]
-
 [dependencies]
 fs = { path = "../../firmware/storage" }
 os = { path = "../../firmware/os", default-features = false }

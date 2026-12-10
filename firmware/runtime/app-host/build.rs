@@ -39,7 +39,7 @@ fn graphics() {
     for name in names {
         prefix.push_str(&format!("#define {name} dango_{name}\n"));
     }
-    // LodePNG also coexists with both LVGL and the Lua image module.
+    // LodePNG coexists with LVGL's independently linked decoder.
     for word in fs::read_to_string("vendor/lodepng/lodepng.h")
         .unwrap()
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
