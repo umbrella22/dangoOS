@@ -8,7 +8,7 @@
 | `builtin/games` | 贪吃蛇 | `snake` |
 | `builtin/tools` | Photo | `photo` |
 
-内置应用的 `launcher.json` 指向 `scripts/main.ts`。同目录提交的 ABI 4 `main.etapp` 同时进入主镜像、system 卷和独立应用包。更新 `main.ts` 后用 EmbedTS 0.5.0 构建，并将新 `.etapp` 与源码一起提交。Cargo 可离线使用已提交的映像。构建单个应用时可直接使用 Rust CLI。
+内置应用的 `launcher.json` 指向 `scripts/main.ts` 或 `scripts/main.tsx`（2048 和 Photo）。同目录提交的 ABI 4 `main.etapp` 同时进入主镜像、system 卷和独立应用包。更新源码后用 EmbedTS 0.5.0 构建，并将新 `.etapp` 与源码一起提交。Cargo 可离线使用已提交的映像。构建单个应用时可直接使用 Rust CLI。
 
 ```sh
 embedts app apps/builtin/games/snake --sdk /path/to/sdk --out target/snake

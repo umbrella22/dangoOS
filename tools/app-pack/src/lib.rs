@@ -48,6 +48,14 @@ fn collect(root: &Path, relative: &Path, files: &mut Tree) -> Result<()> {
     }
     Ok(())
 }
+fn is_source(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["ts", "tsx", "mts", "cts"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+    })
+}
+
 impl Package {
     pub fn read(root: &Path) -> Result<Self> {
         let name = root
@@ -69,14 +77,15 @@ impl Package {
             name == id,
             "application id does not match the source directory",
         )?;
-        // Repository factory sources keep the .ts entry for the EmbedTS CLI.
+        // Repository factory sources keep the TS/TSX entry for the EmbedTS CLI.
         // Their sibling .etapp is the same image linked by firmware/os/build.rs.
-        if let Some(stem) = manifest["entry"]
-            .as_str()
-            .and_then(|entry| entry.strip_suffix(".ts"))
-        {
+        if let Some(stem) = manifest["entry"].as_str().and_then(|entry| {
+            entry
+                .strip_suffix(".ts")
+                .or_else(|| entry.strip_suffix(".tsx"))
+        }) {
             manifest["entry"] = Value::String(format!("{stem}.etapp"));
-            files.retain(|path, _| !path.ends_with(".ts"));
+            files.retain(|path, _| !is_source(path));
             files.insert(
                 "launcher.json".into(),
                 Entry::File(serde_json::to_vec(&manifest).map_err(|e| e.to_string())?),
@@ -107,9 +116,10 @@ impl Package {
                 "invalid application resource path",
             )?;
             require(
-                ![".lua", ".etb", ".s31app", ".ts"]
-                    .iter()
-                    .any(|ext| path.ends_with(ext)),
+                !is_source(path)
+                    && ![".lua", ".etb", ".s31app"]
+                        .iter()
+                        .any(|ext| path.ends_with(ext)),
                 "application payload contains source or a retired format",
             )?;
         }

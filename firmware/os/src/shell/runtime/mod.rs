@@ -448,7 +448,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
         let drained = input::sensors(&mut app, &mut runtime).await;
         let mut sensors_changed = drained.changed;
 
-        input::pointer(
+        let script_edge = input::pointer(
             &app,
             &mut runtime,
             &mut ui,
@@ -460,6 +460,9 @@ pub async fn ui_task(mut plane: PlaneUi) {
             now_ms,
         )
         .await;
+        if script_edge {
+            frames.script_edge(now_ms);
+        }
         #[cfg(feature = "display-metrics")]
         let input_us = now_us().saturating_sub(input_started_us);
 

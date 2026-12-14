@@ -19,6 +19,7 @@ pub(crate) enum Slide {
 pub(crate) struct Frames {
     pub slide: Slide,
     pointer_until: Option<u64>,
+    script_until: Option<u64>,
     pub clear_on_fox: bool,
     pub last_camera_frame: u32,
     pub last_eeg: Option<crate::services::eeg::Stamp>,
@@ -32,6 +33,7 @@ impl Frames {
         Self {
             slide: Slide::Idle,
             pointer_until: None,
+            script_until: None,
             clear_on_fox: false,
             last_camera_frame: 0,
             last_eeg: None,
@@ -40,6 +42,9 @@ impl Frames {
             skin_loading_rendered: false,
             skin_loading_frame_submitted: false,
         }
+    }
+    pub(super) fn script_edge(&mut self, now_ms: u64) {
+        self.script_until = Some(now_ms.saturating_add(50));
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render(
@@ -67,6 +72,9 @@ impl Frames {
             warn!("ui_task: Ui::tick rejected: {error}");
         }
         let script_screen = is_external_page(app.page()) && foreground::screen_open();
+        if !script_screen || self.slide != Slide::Idle {
+            self.script_until = None;
+        }
         if !script_screen {
             port.discard_spare_shadow();
         }
@@ -144,7 +152,8 @@ impl Frames {
                     at: Some((0, 0)),
                     damage: Some(damage),
                     clear_outside: false,
-                    urgent: false,
+                    // The plane re-checks the final damage after recovery.
+                    urgent: damage.take_response(&mut self.script_until, now_ms),
                 });
             }
         } else if !port.is_busy() {
@@ -277,11 +286,7 @@ impl Frames {
                     at: Some((0, 0)),
                     damage: Some(damage),
                     clear_outside: false,
-                    urgent: self
-                        .pointer_until
-                        .take()
-                        .is_some_and(|until| now_ms <= until)
-                        && damage.pixels() <= WIDTH * HEIGHT / 8,
+                    urgent: damage.take_response(&mut self.pointer_until, now_ms),
                 });
             }
         }

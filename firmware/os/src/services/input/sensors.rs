@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! 20 ms Ticker
-//!   ├─ every tick:    BMI270 FIFO drain (1-16 frames) -> Accel/Gyro events
+//!   ├─ every 1–2 ticks: BMI270 FIFO drain (1-16 frames) -> Accel/Gyro events
 //!   ├─ every 2 ticks: BMM150 data-ready read         -> magnetic edges
 //!   ├─ every 2 ticks: Interaction LDR/PIR/KEY_L/KEY_R -> light/presence/key edges
 //!   ├─ every 5 s:     BQ27220 state of charge        -> Battery event
@@ -162,7 +162,13 @@ pub async fn sensor_task(mut subboard: Subboard) {
         tick = tick.wrapping_add(1);
 
         // ---- IMU: drain the BMI270 FIFO (every sample at the sensor ODR) ----
-        if let Some(device) = imu.as_mut() {
+        const _: () = assert!(imu::FIFO_MAX_FRAMES >= 2);
+        let drain = super::drain_imu(
+            tick,
+            crate::services::power::coordinator::screen_off(),
+            crate::apps::ts::motion::subscribed(),
+        );
+        if let Some(device) = imu.as_mut().filter(|_| drain) {
             let result = device.read_all(&mut imu_batch).await;
             if result.is_err() {
                 hardware.valid &= !3;

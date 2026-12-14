@@ -92,7 +92,8 @@ pub(super) async fn pointer(
     sliding: bool,
     native_active: bool,
     now_ms: u64,
-) {
+) -> bool {
+    let mut script_edge = false;
     // ---- pointer queue -> personality engine ----
     // Every event is delivered in order: collapsing would swallow the press
     // edge of a tap that starts and ends inside one 5 ms loop.
@@ -140,11 +141,13 @@ pub(super) async fn pointer(
                     // Using an app keeps her awake, without a wake face.
                     runtime.on_interaction(sample.at_ms);
                 }
+                let edge = *press_state != event.pressed;
                 *press_state = event.pressed;
                 if is_external_page(app.page()) {
                     if native_active {
                         lvgl_port::set_pointer_at(sample.x, sample.y, sample.pressed, event.at_us);
                     } else {
+                        script_edge |= edge;
                         foreground::set_pointer(sample.x, sample.y, sample.pressed);
                     }
                 } else {
@@ -156,4 +159,5 @@ pub(super) async fn pointer(
         // progress while every press/release still reaches its consumer.
         embassy_futures::yield_now().await;
     }
+    script_edge
 }

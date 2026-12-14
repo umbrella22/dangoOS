@@ -517,25 +517,39 @@ impl DisplayPort {
         let length = (y1 - y0 - 1) * stride + (x1 - x0) * 2;
         // SAFETY: the caller supplies these initialized RGB565 rows until return.
         let bytes = unsafe { core::slice::from_raw_parts(pixels, length) };
-        let source = PixelSource::bytes(
-            bytes,
-            ((x1 - x0) as u16, (y1 - y0) as u16),
-            stride,
-            PixelFormat::Rgb565Le,
-        );
-        // SAFETY: the UI owns the latest shadow and the clipped area fits.
-        unsafe {
-            copy_to_shadow(
-                self.shadow_ptr(),
-                source,
-                (x0, y0),
-                DirtyRect {
-                    x0: 0,
-                    y0: 0,
-                    x1: (x1 - x0 - 1) as u16,
-                    y1: (y1 - y0 - 1) as u16,
-                },
+        // A chart often clears and rebuilds a large rectangle while most rows
+        // stay identical. Trim copies only against a known, idle RGB565 slot.
+        // Preserve all submitted damage: panel retry/standby may still need it.
+        if self.script_baseline && LVGL_STORAGE == PixelFormat::Rgb565Le && x1 - x0 >= 64 {
+            let row = (x1 - x0) * 2;
+            for i in 0..y1 - y0 {
+                let offset = (y0 + i) * SHADOW_STRIDE + x0 * 2;
+                // SAFETY: UI owns this initialized idle slot; row is clipped above.
+                let dst =
+                    unsafe { core::slice::from_raw_parts_mut(self.shadow_ptr().add(offset), row) };
+                update_row(dst, &bytes[i * stride..i * stride + row]);
+            }
+        } else {
+            let source = PixelSource::bytes(
+                bytes,
+                ((x1 - x0) as u16, (y1 - y0) as u16),
+                stride,
+                PixelFormat::Rgb565Le,
             );
+            // SAFETY: the UI owns the latest shadow and the clipped area fits.
+            unsafe {
+                copy_to_shadow(
+                    self.shadow_ptr(),
+                    source,
+                    (x0, y0),
+                    DirtyRect {
+                        x0: 0,
+                        y0: 0,
+                        x1: (x1 - x0 - 1) as u16,
+                        y1: (y1 - y0 - 1) as u16,
+                    },
+                );
+            }
         }
         add_damage(DirtyRect {
             x0: x0 as u16,
@@ -547,12 +561,28 @@ impl DisplayPort {
     }
 }
 
+#[inline]
+fn update_row(old: &mut [u8], new: &[u8]) -> Option<(usize, usize)> {
+    const BLOCK: usize = 32;
+    if old == new {
+        return None;
+    }
+    let mut blocks = old.chunks(BLOCK).zip(new.chunks(BLOCK)).enumerate();
+    let (first, _) = blocks.find(|(_, (a, b))| a != b)?;
+    let end = blocks
+        .rfind(|(_, (a, b))| a != b)
+        .map_or(first + 1, |(last, _)| last + 1);
+    let from = first * BLOCK;
+    let to = (end * BLOCK).min(old.len());
+    old[from..to].copy_from_slice(&new[from..to]);
+    Some((from, to))
+}
+
 /// Exact comparison, not hashes: trim identical runs in each changed row.
 /// Group rows into bands to bound the number of damage merges. No scratch
 /// framebuffer or per-pixel allocation; a fully changed row is a single copy.
 fn update_rgb565(shadow: &mut [u8], pixels: &[u8]) -> Damage {
     const ROW: usize = WIDTH * 2;
-    const BLOCK: usize = 32; // 16 pixels, aligned for the panel and PSRAM
     const BAND: usize = 8;
     let mut damage = Damage::new();
     for (band, (dst, src)) in shadow
@@ -566,17 +596,9 @@ fn update_rgb565(shadow: &mut [u8], pixels: &[u8]) -> Damage {
             .zip(src.chunks_exact(ROW))
             .enumerate()
         {
-            if old == new {
+            let Some((from, to)) = update_row(old, new) else {
                 continue;
-            }
-            let mut blocks = old.chunks(BLOCK).zip(new.chunks(BLOCK)).enumerate();
-            let (first, _) = blocks.find(|(_, (a, b))| a != b).unwrap();
-            let end = blocks
-                .rfind(|(_, (a, b))| a != b)
-                .map_or(first + 1, |(last, _)| last + 1);
-            let from = first * BLOCK;
-            let to = (end * BLOCK).min(ROW);
-            old[from..to].copy_from_slice(&new[from..to]);
+            };
             let y = (band * BAND + i) as u16;
             let rect = DirtyRect {
                 x0: (from / 2) as u16,
@@ -755,6 +777,26 @@ mod tests {
     use super::*;
     use crate::services::display::{damage::FULL, simulator::MemoryPanel};
     use board_s31::pixels::PANEL_FORMAT;
+
+    #[test]
+    fn partial_native_rows_preserve_stride_and_retry_damage() {
+        native(|port| {
+            let pixels = vec![0; WIDTH * HEIGHT * 2];
+            drop(port.write_full_frame(&pixels));
+            let mut src = vec![0; 400];
+            src[129] = 0xf8;
+            src[130..200].fill(255); // padding, not a visible pixel
+            src[200] = 0x1f;
+            for _ in 0..2 {
+                assert!(unsafe { port.write_rect((7, 5, 72, 7), src.as_ptr(), 200) });
+                let (lease, damage) = port.take_frame().unwrap();
+                assert!(!damage.is_empty());
+                assert_eq!(lease.pixels().rgb565_at(71, 5), 0xf800);
+                assert_eq!(lease.pixels().rgb565_at(72, 5), 0);
+                assert_eq!(lease.pixels().rgb565_at(7, 6), 0x1f);
+            }
+        });
+    }
 
     fn native(run: impl FnOnce(&mut DisplayPort)) {
         let _lock = crate::test_support::lock();

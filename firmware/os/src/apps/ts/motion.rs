@@ -73,8 +73,11 @@ mod device {
         critical_section::Mutex::new(RefCell::new(Ring::EMPTY));
     static EVENT: Signal<CriticalSectionRawMutex, ()> = Signal::new();
     static TOUCH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+    pub(crate) fn subscribed() -> bool {
+        SUBSCRIBED.load(Ordering::Acquire)
+    }
     pub(crate) fn publish(at: u64, accel: Option<[i16; 3]>, gyro: Option<[i16; 3]>) {
-        if !SUBSCRIBED.load(Ordering::Acquire) {
+        if !subscribed() {
             return;
         }
         if critical_section::with(|cs| {

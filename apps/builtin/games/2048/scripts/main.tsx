@@ -128,21 +128,22 @@ export async function main(): Promise<void> {
     }
 
     function draw(progress: number): void {
-      screen.begin(rgb(0xf8f5ef));
-      screen.text(bx, by - 48, "2048", { fontSize: 34, color: rgb(0x776e65) });
-      screen.text(bx + pixel(size * 0.34), by - 40, `Score ${score}   Best ${best}`,
-        { fontSize: 16, color: rgb(0x776e65) });
-      screen.fillRoundRect(bx, by, size, size, 10, rgb(0xbbada0));
+      screen.begin("#f8f5ef");
+      <canvas screen={screen}>
+        <text x={bx} y={by - 48} text="2048" fontSize={34} color="#776e65" />
+        <text x={bx + pixel(size * 0.34)} y={by - 40} text={`Score ${score}   Best ${best}`} fontSize={16} color="#776e65" />
+        <rect x={bx} y={by} width={size} height={size} radius={10} fill="#bbada0" />
+      </canvas>;
       for (let i = 0; i < 16; i++) drawTile(progress < 1 ? 0 : at(board, i), i, i, 1);
       if (progress < 1) {
         for (const tile of moves) drawTile(tile.value, tile.from, tile.to, progress);
       }
       if (progress === 1 && (won || over)) {
-        screen.fillRoundRect(bx + pixel(size * 0.19), by + pixel(size * 0.39), pixel(size * 0.62), 80, 10, rgb(0xfff4e0));
-        screen.text(bx + pixel(size * 0.25), by + pixel(size * 0.42), over ? "GAME OVER" : "2048!",
-          { fontSize: 24, color: rgb(0x614c3a) });
-        screen.text(bx + pixel(size * 0.25), by + pixel(size * 0.49), over ? "Swipe to restart" : "Keep going",
-          { fontSize: 16, color: rgb(0x614c3a) });
+        <canvas screen={screen}>
+          <rect x={bx + pixel(size * 0.19)} y={by + pixel(size * 0.39)} width={pixel(size * 0.62)} height={80} radius={10} fill="#fff4e0" />
+          <text x={bx + pixel(size * 0.25)} y={by + pixel(size * 0.42)} text={over ? "GAME OVER" : "2048!"} fontSize={24} color="#614c3a" />
+          <text x={bx + pixel(size * 0.25)} y={by + pixel(size * 0.49)} text={over ? "Swipe to restart" : "Keep going"} fontSize={16} color="#614c3a" />
+        </canvas>;
       }
     }
 

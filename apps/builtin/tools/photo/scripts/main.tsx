@@ -9,9 +9,9 @@ export async function main(): Promise<void> {
     const info = screen.info();
     const width = info.width;
     const height = info.height;
-    const ink = rgb(0xe7edf1);
-    const subtle = rgb(0x95a7b5);
-    const tileColor = rgb(0x1a2938);
+    const ink = rgb("#e7edf1");
+    const subtle = rgb("#95a7b5");
+    const tileColor = rgb("#1a2938");
     const tileWidth = Math.floor((width - 32) / 3);
     const tileHeight = Math.floor((height - 108) / 3);
     const gridTop = 50;
@@ -30,16 +30,20 @@ export async function main(): Promise<void> {
     print(`[photo] found ${files.length} image(s)`);
 
     function control(x: number, y: number, w: number, text: string, color: number): void {
-      screen.fillRoundRect(x, y, w, 36, 5, color);
-      screen.text(x + 12, y + 8, text, { fontSize: 16, color: ink });
+      <canvas screen={screen}>
+        <pad x={x} y={y} width={w} height={36} radius={5} fill={color}
+          text={text} insetX={12} insetY={8} fontSize={16} color={ink} />
+      </canvas>;
     }
 
     while (nowMs() - started < duration) {
       if (dirty) {
-        screen.begin(rgb(0x101922));
+        screen.begin(rgb("#101922"));
         if (selected < 0) {
-          screen.text(38, 13, "Photo", { fontSize: 25, color: ink });
-          screen.text(width - 140, 18, `${files.length} photos`, { fontSize: 16, color: subtle });
+          <canvas screen={screen}>
+            <text x={38} y={13} text="Photo" fontSize={25} color={ink} />
+            <text x={width - 140} y={18} text={`${files.length} photos`} fontSize={16} color={subtle} />
+          </canvas>;
           for (let i = 0; i < pageSize && first + i < files.length; i++) {
             const x = 8 + i % 3 * (tileWidth + 8);
             const y = gridTop + Math.floor(i / 3) * (tileHeight + 8);
@@ -66,15 +70,15 @@ export async function main(): Promise<void> {
           }
           const y = height - 58;
           if (confirming) {
-            screen.fillRoundRect(82, height / 2 - 65, width - 164, 119, 8, rgb(0x303947));
+            screen.fillRoundRect(82, height / 2 - 65, width - 164, 119, 8, rgb("#303947"));
             screen.text(102, height / 2 - 40, "Delete photo?", { fontSize: 24, color: ink });
             control(102, height / 2 + 2, 100, "Cancel", tileColor);
-            control(width - 202, height / 2 + 2, 100, "Delete", rgb(0x8b423d));
+            control(width - 202, height / 2 + 2, 100, "Delete", rgb("#8b423d"));
           } else {
             control(38, y, 76, "Back", tileColor);
             control(128, y, 76, "Prev", tileColor);
             control(218, y, 76, "Next", tileColor);
-            control(width - 118, y, 92, "Delete", rgb(0x703d3b));
+            control(width - 118, y, 92, "Delete", rgb("#703d3b"));
           }
           if (message !== "") screen.text(38, 32, message, { fontSize: 14, color: ink });
         }

@@ -20,7 +20,7 @@ def check():
     for path in sorted(builtin.glob("*/*/launcher.json")):
         manifest = json.loads(path.read_bytes())
         source = path.parent / manifest["entry"]
-        assert source.is_file() and source.suffix == ".ts", source
+        assert source.is_file() and source.suffix in (".ts", ".tsx") and not source.stem.endswith(".d"), source
         image = source.with_suffix(".etapp").read_bytes()
         assert image.startswith(b"DGTSAOT\0\x04\0\0\0"), source
     assert not list((ROOT / "apps").rglob("*.lua")), "legacy Lua source in the app tree"

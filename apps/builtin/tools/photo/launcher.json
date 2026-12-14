@@ -8,7 +8,7 @@
     "photos.list": 1,
     "photos.remove": 1
   },
-  "entry": "scripts/main.ts",
+  "entry": "scripts/main.tsx",
   "display_name": "Photo",
   "args": {},
   "order": 12,

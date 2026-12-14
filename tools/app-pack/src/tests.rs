@@ -32,7 +32,7 @@ fn fresh_system_contains_apps_and_fonts_without_character_skins_and_rebuilds_ide
         || path.starts_with("/ui/")));
     assert!(!tree
         .keys()
-        .any(|path| path.ends_with(".ts") || path.ends_with(".lua")));
+        .any(|path| is_source(path) || path.ends_with(".lua")));
     assert!(tree.contains_key("/apps/snake/scripts/main.etapp"));
     assert!(tree.contains_key("/apps/2048/scripts/main.etapp"));
     let (again, _) = build_system(image.len(), &packages).unwrap();

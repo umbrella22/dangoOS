@@ -6,6 +6,7 @@ use alloc::{format, string::String};
 // Several functions can share a protocol version without sharing an ABI slot.
 const SERVICES: &[&str] = &[
     "display",
+    "display.waveform",
     "view",
     "storage",
     "app.string_arg",

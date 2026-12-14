@@ -41,6 +41,43 @@ pub struct Draw {
     pub color: u32,
 }
 
+// display.waveform v1: keep ABI 4's by-value Draw and never send a pointer.
+// Word 0 = signed (x, step), remaining words = pairs of signed ordinates.
+// Adjacent batches repeat one endpoint, not a segment.
+const WAVE_BASE: i32 = 0x100;
+pub const WAVE_POINTS: usize = 10;
+impl Draw {
+    pub fn waveform(x: i16, step: i16, ys: &[i16], color: u32) -> Option<Self> {
+        if !(2..=WAVE_POINTS).contains(&ys.len()) {
+            return None;
+        }
+        let mut coordinates = [0; 6];
+        coordinates[0] = i32::from(x as u16) | (i32::from(step) << 16);
+        for (i, &y) in ys.iter().enumerate() {
+            coordinates[1 + i / 2] |= i32::from(y as u16) << (16 * (i % 2));
+        }
+        Some(Self {
+            operation: WAVE_BASE + ys.len() as i32,
+            coordinates,
+            color,
+        })
+    }
+
+    pub fn waveform_lines(&self) -> Option<impl Iterator<Item = [i32; 6]> + '_> {
+        let n = usize::try_from(self.operation.checked_sub(WAVE_BASE)?).ok()?;
+        if !(2..=WAVE_POINTS).contains(&n) {
+            return None;
+        }
+        let start = i32::from(self.coordinates[0] as i16);
+        let step = self.coordinates[0] >> 16;
+        let y = move |i: usize| i32::from((self.coordinates[1 + i / 2] >> (16 * (i % 2))) as i16);
+        Some((1..n).map(move |i| {
+            let x = start + i as i32 * step;
+            [x - step, y(i - 1), x, y(i), 0, 0]
+        }))
+    }
+}
+
 #[repr(C)]
 pub struct ScreenInfo {
     pub width: u32,

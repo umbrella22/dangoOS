@@ -31,6 +31,7 @@ pub fn generate() {
             "{}.etapp",
             entry
                 .strip_suffix(".ts")
+                .or_else(|| entry.strip_suffix(".tsx"))
                 .expect("factory source entry must be TypeScript")
         );
         let icon = manifest["icon"].as_str().unwrap();

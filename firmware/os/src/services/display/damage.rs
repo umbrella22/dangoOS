@@ -38,6 +38,13 @@ impl Damage {
     pub fn regions(&self) -> &[DirtyRect] {
         &self.regions[..self.len]
     }
+    /// Only the first visible, small change following a touch may bypass TE.
+    #[cfg(any(test, target_os = "none"))]
+    pub(crate) fn take_response(&self, until: &mut Option<u64>, now: u64) -> bool {
+        !self.is_empty()
+            && until.take().is_some_and(|end| now <= end)
+            && self.pixels() <= WIDTH * HEIGHT / 8
+    }
     pub fn pixels(&self) -> usize {
         self.regions().iter().map(|r| r.width() * r.height()).sum()
     }
@@ -215,4 +222,20 @@ mod tests {
         }
         assert!(d.regions().len() <= CAPACITY);
     }
+}
+
+#[test]
+fn touch_response_is_local_bounded_and_one_shot() {
+    let small = Damage::from(DirtyRect {
+        x0: 20,
+        x1: 28,
+        y0: 30,
+        y1: 36,
+    });
+    let mut deadline = Some(55);
+    assert!(!Damage::new().take_response(&mut deadline, 10));
+    assert!(small.take_response(&mut deadline, 55));
+    assert!(!small.take_response(&mut deadline, 55));
+    assert!(!small.take_response(&mut Some(55), 56));
+    assert!(!Damage::full().take_response(&mut Some(55), 50));
 }

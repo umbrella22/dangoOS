@@ -99,10 +99,14 @@ impl Graphics {
         Ok(())
     }
     pub fn draw(&mut self, draw: abi::Draw) -> Result<(), HostError> {
-        output(
-            self.screen()?
-                .draw(draw.operation, draw.coordinates, draw.color, 0.0, 0.0),
-        )
+        let screen = self.screen()?;
+        if let Some(lines) = draw.waveform_lines() {
+            for coordinates in lines {
+                output(screen.draw(2, coordinates, draw.color, 0.0, 0.0))?;
+            }
+            return Ok(());
+        }
+        output(screen.draw(draw.operation, draw.coordinates, draw.color, 0.0, 0.0))
     }
     fn ensure_unleased(&self) -> Result<(), HostError> {
         if self.ui || self.screen.is_some() {

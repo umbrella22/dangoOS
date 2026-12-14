@@ -4,7 +4,7 @@
   "requires": {
     "input.wait": 1
   },
-  "entry": "scripts/main.ts",
+  "entry": "scripts/main.tsx",
   "display_name": "2048",
   "args": {
     "run_time_ms": 0
