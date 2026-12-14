@@ -15,7 +15,8 @@ SPEC.loader.exec_module(API)
 
 
 def build_fixture(cmd, *, check):
-    _, operation, source, out_flag, output, sdk_flag, _, locked, offline = cmd
+    _, operation, source, out_flag, output, target_flag, target, sdk_flag, _, locked, offline = cmd
+    assert (target_flag, target) == ("--target", "s31")
     assert (operation, out_flag, sdk_flag, locked, offline) == ("app", "--out", "--sdk", "--locked", "--offline")
     assert check
     manifest = json.loads((source / "launcher.json").read_bytes())
@@ -29,8 +30,9 @@ def build_fixture(cmd, *, check):
     (output / "build-report.json").write_text(json.dumps({
         "applications": [{"id": manifest["id"], "entry": manifest["entry"], "bytes": len(data),
                           "sha256": hashlib.sha256(data).hexdigest()}],
-        "toolchain": {"version": "0.5.0"},
-        "sdk": {"version": "0.5.0", "s31": {"abi": 4}},
+        "target": "s31",
+        "toolchain": {"version": API.BUILDER_VERSION, "profile": API.PROFILE},
+        "sdk": {"name": "@embedts/sdk", "version": API.SDK_VERSION, "contract": {"abi": 4}},
     }))
 
 
@@ -60,3 +62,29 @@ class BuildAppsTests(unittest.TestCase):
         report = json.loads((output / "build-report.json").read_bytes())
         self.assertEqual([app["id"] for app in report["applications"]], ["snake"])
         self.assertTrue((output / "snake/scripts/main.etapp").is_file())
+
+    def test_rejects_wrong_profile_sdk_and_stale_launcher_before_export(self):
+        def mismatch(field):
+            def builder(cmd, *, check):
+                build_fixture(cmd, check=check)
+                report = cmd[4] / "build-report.json"
+                data = json.loads(report.read_bytes())
+                if field == "sdk":
+                    data["sdk"]["name"] = "@other/sdk"
+                elif field == "launcher":
+                    launcher = cmd[4] / "snake/launcher.json"
+                    app = json.loads(launcher.read_bytes())
+                    app["requires"]["new.service"] = 2
+                    launcher.write_text(json.dumps(app))
+                else:
+                    data["toolchain"]["profile"][field] = "unknown"
+                report.write_text(json.dumps(data))
+            return builder
+
+        for field in ("sdk", "launcher", "abi", "cpu", "delivery", "rust_target"):
+            with self.subTest(field=field), patch.object(API.subprocess, "run", side_effect=mismatch(field)):
+                output = self.root / "reject"
+                with self.assertRaises(ValueError):
+                    API.build(API.SOURCE, output, app=API.SOURCE / "games/snake", sdk=self.root / "sdk",
+                              offline=True, check=True)
+                self.assertFalse(output.exists())

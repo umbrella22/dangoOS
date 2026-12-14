@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "Allocation-free EmbedTS device services and provider contract"
+
+[features]
+# Only UI users opt into the alloc-based codec.
+view = []

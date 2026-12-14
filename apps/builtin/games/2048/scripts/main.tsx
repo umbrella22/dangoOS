@@ -1,8 +1,8 @@
 // Touch puzzle for S31. The application license covers the original Lua game.
-import { open, rgb } from "@dango/sdk/display";
-import { Random, at, numberArg, setAt } from "@dango/sdk/game";
-import { readTouch, tone, supports } from "@dango/sdk/device";
-import { nowMs, print, sleep } from "@dango/sdk/system";
+import { open, rgb } from "@embedts/sdk/display";
+import { Random, at, numberArg, setAt } from "@embedts/sdk/game";
+import { readTouch, tone, supports } from "@embedts/sdk/device";
+import { nowMs, print, sleep } from "@embedts/sdk/system";
 
 interface Tile {
   value: number;

@@ -1,7 +1,7 @@
-import { open, rgb } from "@dango/sdk/display";
-import { at, boolArg, numberArg } from "@dango/sdk/game";
-import { supports, readMotion, readBattery, buttonPressed, feedback } from "@dango/sdk/device";
-import { nowMs, print, sleep } from "@dango/sdk/system";
+import { open, rgb } from "@embedts/sdk/display";
+import { at, boolArg, numberArg } from "@embedts/sdk/game";
+import { supports, readMotion, readBattery, buttonPressed, feedback } from "@embedts/sdk/device";
+import { nowMs, print, sleep } from "@embedts/sdk/system";
 
 export async function main(): Promise<void> {
   const screen = open();

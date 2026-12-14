@@ -18,7 +18,7 @@ flowchart LR
 
 ## 构建和安装
 
-使用 EmbedTS 0.5.0 构建器和 SDK。`doctor` 检查 S31 Rust 目标库。应用目录包含带 TypeScript 入口的 `launcher.json`，输出目录由构建器创建。
+使用 EmbedTS 0.6.0-dev.1 构建器和 SDK。`doctor` 检查 S31 Rust 目标库。应用目录包含带 TypeScript 入口的 `launcher.json`，输出目录由构建器创建。
 
 ```sh
 embedts doctor --target s31
@@ -38,7 +38,7 @@ S31ONE03 的 Recovery 只更新主镜像和启动记录。启动台优先使用�
 
 `.etapp` 包含位置无关代码、BSS 长度和相对重定位表。加载器校验 ABI、映像布局、入口和重定位后从 PSRAM 调用 START、POLL 和 STOP。应用在计时器、提交像素帧和宿主服务请求处让出执行。S31 原生应用以固件权限运行，部署使用与固件同等受信的来源。
 
-声明式 View 通过二进制协议交给 LVGL 线程，由 `vendor/embedts-ui-rslvgl` 处理挂载、更新和输入回执。触摸、运动、逻辑按键、电池、短音和反馈使用二进制 `request_device` 入口；文件服务和启动参数使用 JSON。存储路径默认位于本应用数据目录，`asset:` 只读访问文件系统应用包。重命名的源和目标均禁止绝对路径和 `..` 目录段。此约束仅适用于文件服务，不构成原生代码沙箱。Photo 的图像解码由服务任务执行，输出缩放到当前画布请求的区域。
+声明式 View 通过二进制协议交给 LVGL 线程，由 `vendor/embedts-ui-rslvgl` 处理挂载、更新和输入回执。触摸、运动、逻辑按键、电池、短音和反馈使用二进制 `request_device` 入口；文件服务和启动参数使用 JSON。存储路径默认位于本应用数据目录，`asset:` 只读访问文件系统应用包。重命名的源和目标均禁止绝对路径和 `..` 目录段。此约束仅适用于文件服务，不构成原生代码沙箱。Photo 通过独立的 `@dango/album` 扩展使用 JSON 操作。`capabilities::album_access` 在服务声明与实际分发时共同校验 `photo` 身份，路径仍由 `photos.rs` 校验。Photo 的图像解码由服务任务执行，输出缩放到当前画布请求的区域。
 
 `vendor/embedts-device` 来自 EmbedTS 的 `rust/device`（同步 `Cargo.toml`、`src/` 和根 MIT 许可）。[板级适配器](src/apps/ts/peripherals.rs) 是设备能力清单和驱动映射的入口，安装检查和运行时共用同一份服务名。S31 将主/次键映射到 AI/BOOT，左右键映射到当前扩展板；应用不得传 GPIO。`input.button`、`power.battery`、`output.tone` 和 `output.feedback` 都是 v1 服务，取代以前的 JSON 操作。`sensor.motion` 和 `input.wait` 保留原有格式。能力代表驱动接口，实际采样还要检查有效位；短音和反馈返回请求是否被接受。
 

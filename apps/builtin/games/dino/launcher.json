@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "dino",
   "requires": {
+    "display": 1,
     "app.rgb_arg": 1,
     "app.string_arg": 1,
     "input.wait": 1

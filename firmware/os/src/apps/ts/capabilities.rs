@@ -15,12 +15,16 @@ const SERVICES: &[&str] = &[
     "photos.list",
     "photos.remove",
 ];
+// Use exactly the same identity gate for advertising and dispatching operations.
+pub(super) fn album_access(id: &str) -> bool {
+    id == "photo"
+}
 fn available(id: &str) -> impl Iterator<Item = &'static str> + '_ {
     SERVICES
         .iter()
         .copied()
         .chain(PERIPHERALS.iter().map(|service| service.name()))
-        .filter(move |name| id == "photo" || !name.starts_with("photos."))
+        .filter(move |name| album_access(id) || !name.starts_with("photos."))
 }
 pub(crate) fn supports(id: &str, name: &str, version: u32) -> bool {
     version == 1 && available(id).any(|s| s == name)
@@ -76,6 +80,27 @@ pub(crate) fn validate(root: &Spanned, id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::formats::manifest_json::parse;
+    #[test]
+    fn album_extension_is_not_a_grant() {
+        let package: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/extensions/album/package.json"
+        )))
+        .unwrap();
+        let operations = package["embedts"]["services"]["."].as_object().unwrap();
+        assert_eq!(operations.len(), 3);
+        for op in operations.values() {
+            let name = op["service"].as_str().unwrap();
+            let version = op["version"].as_u64().unwrap() as u32;
+            assert!(supports("photo", name, version));
+            assert!(!supports("photo", name, version + 1));
+            for id in ["Photo", "photo-test", "another-app"] {
+                assert!(!album_access(id));
+                assert!(!supports(id, name, version));
+                assert!(describe(id, name).unwrap().ends_with("=0"));
+            }
+        }
+    }
     #[test]
     fn checks_versions_scope_and_optional_fallback() {
         let test = |s: &str| validate(&parse(s).unwrap(), "test");

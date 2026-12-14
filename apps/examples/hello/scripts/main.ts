@@ -1,6 +1,6 @@
-import { open, rgb } from "@dango/sdk/display";
-import { exists, readText, writeText } from "@dango/sdk/storage";
-import { parseJsonNumber, print, sleep } from "@dango/sdk/system";
+import { open, rgb } from "@embedts/sdk/display";
+import { exists, readText, writeText } from "@embedts/sdk/storage";
+import { parseJsonNumber, print, sleep } from "@embedts/sdk/system";
 
 export async function main(): Promise<void> {
   const counter = "/data/hello_push.count";

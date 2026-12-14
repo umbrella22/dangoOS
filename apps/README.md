@@ -8,7 +8,7 @@
 | `builtin/games` | 贪吃蛇 | `snake` |
 | `builtin/tools` | Photo | `photo` |
 
-内置应用的 `launcher.json` 指向 `scripts/main.ts` 或 `scripts/main.tsx`（2048 和 Photo）。同目录提交的 ABI 4 `main.etapp` 同时进入主镜像、system 卷和独立应用包。更新源码后用 EmbedTS 0.5.0 构建，并将新 `.etapp` 与源码一起提交。Cargo 可离线使用已提交的映像。构建单个应用时可直接使用 Rust CLI。
+内置应用的 `launcher.json` 指向 `scripts/main.ts` 或 `scripts/main.tsx`（2048 和 Photo）。同目录提交的 ABI 4 `main.etapp` 同时进入主镜像、system 卷和独立应用包。更新源码后用 EmbedTS 0.6.0-dev.1 构建，并将新 `.etapp` 与源码一起提交。Cargo 可离线使用已提交的映像。构建单个应用时可直接使用 Rust CLI。
 
 ```sh
 embedts app apps/builtin/games/snake --sdk /path/to/sdk --out target/snake
@@ -28,3 +28,14 @@ python3 tools/device/console.py bundle-push target/snake-bundle --port RUNTIME_P
 有效的同 ID `/data/apps/<id>` 应用优先。启动台在只有旧脚本、安装包格式不兼容或缺少下载版时使用主镜像内的应用。持久数据使用原目录 `/data/appdata/<id>`，Photo 沿用其中的 `photos/`。应用许可证和可用的 `SOURCE.json` 与源码一起维护，随独立应用包和安装包交付。
 
 开发示例位于 [apps/examples](examples/README.md)。运行边界与升级流程见 [EmbedTS 接入](../firmware/os/EMBEDTS.md)。
+
+## 产品扩展和离线核验
+
+构建器通过 `apps/embedts.workspace.json` 引入 [`@dango/album`](extensions/album/package.json)，应用从 `@embedts/sdk` 使用标准能力。工作区只给出产品包路径，`--sdk` 仍显式选标准 SDK。单独复制 Photo 开发时也要复制扩展目录和工作区，或通过 `--workspace /path/to/dangoOS/apps` 指向它。可用 `npm pack --ignore-scripts ./apps/extensions/album` 单独打包类型；不把它放到设备文件系统里。
+
+```sh
+python3 tools/check/embedts_vendor.py /path/to/EmbedTypescript
+python3 tools/check/photo_host.py /path/to/EmbedTypescript
+```
+
+以上为可选的双仓检查，不是固件构建依赖。前者逐字节比较协议源码和适配器；后者在临时 Rust 测试工程编译真实 Photo，使用合成触摸和内存回复验证预览、取消、确认、刷新与拒绝清理，不连接设备、不访问照片。固件自己的 `./tools/check.sh` 覆盖身份、路径和解码约束，离线使用 `vendor/` 和已提交的五个 `.etapp`。不要为测试而放宽应用 ID 校验或覆盖设备上的同名应用。

@@ -1,0 +1,31 @@
+{
+  "name": "@dango/album",
+  "version": "1.0.0",
+  "exports": {
+    ".": "./index.d.ts"
+  },
+  "embedts": {
+    "services": {
+      ".": {
+        "listPhotos": {
+          "service": "photos.list",
+          "version": 1
+        },
+        "drawPhoto": {
+          "service": "photos.draw",
+          "version": 1
+        },
+        "removePhoto": {
+          "service": "photos.remove",
+          "version": 1
+        }
+      }
+    }
+  },
+  "files": [
+    "index.d.ts"
+  ],
+  "license": "MIT",
+  "types": "./index.d.ts",
+  "private": true
+}

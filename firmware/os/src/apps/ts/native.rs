@@ -253,7 +253,7 @@ impl Session<'_> {
         if controls_blocked() {
             return Err(stopped());
         }
-        let album = self.board.id == "photo";
+        let album = super::capabilities::album_access(self.board.id);
         let args = request.args.as_str();
         let value = match request.operation.as_str() {
             "photos.draw" if album => self.draw_photo(args, root).await?,

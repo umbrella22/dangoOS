@@ -6,7 +6,7 @@ extern crate alloc;
 
 #[cfg(feature = "escope")]
 mod observe;
-pub mod wire;
+pub use embedts_device::view_wire as wire;
 
 use alloc::{boxed::Box, collections::VecDeque, ffi::CString, rc::Rc, vec::Vec};
 use core::{cell::RefCell, ptr::NonNull};

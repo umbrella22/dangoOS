@@ -1,7 +1,11 @@
 #![no_std]
 //! A board implements only its advertised services. The app never sees pins,
 //! driver registers or task handles. Input futures must be safe to drop on STOP.
+#[cfg(feature = "view")]
+extern crate alloc;
 pub mod abi;
+#[cfg(feature = "view")]
+pub mod view_wire;
 pub mod wire;
 pub use wire::{Button, Command, Service};
 

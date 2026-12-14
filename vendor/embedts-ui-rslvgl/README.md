@@ -1,4 +1,4 @@
-Source snapshot of `rust/ui-rslvgl` in EmbedTypescript for the S31 ABI 4
-firmware. Update this crate together with the builder's View wire definitions.
-The firmware's `firmware/os/src/apps/ts/abi.rs` mirrors the builder's
-`rust/builder/src/s31/module/abi.rs`.
+Source snapshot of EmbedTypescript `rust/ui-rslvgl` for ABI 4. The only
+manifest adjustment is the relative path to the vendored `embedts-device`.
+The ABI and View codec live in `../embedts-device/src/{abi,view_wire}.rs`.
+Run `python3 tools/check/embedts_vendor.py /path/to/EmbedTypescript` at the OS root.

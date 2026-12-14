@@ -1,6 +1,9 @@
 {
   "schema_version": 1,
   "id": "snake",
+  "requires": {
+    "display": 1
+  },
   "entry": "scripts/main.ts",
   "display_name": "贪吃蛇",
   "args": {},

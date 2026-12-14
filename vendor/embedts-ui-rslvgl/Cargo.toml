@@ -11,6 +11,7 @@ description = "EmbedTS ABI 4 view adapter for an existing LVGL instance"
 escope = ["dep:escope-lvgl", "dep:escope-protocol"]
 
 [dependencies]
+embedts-device = { path = "../embedts-device", features = ["view"] }
 rs_lvgl_sys = { version = "0.8", default-features = false }
 escope-lvgl = { version = "0.2", default-features = false, optional = true }
 escope-protocol = { version = "0.2", default-features = false, optional = true }

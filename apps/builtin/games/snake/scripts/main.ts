@@ -1,13 +1,13 @@
 // TS port of this package's Lua application; see LICENSE and SOURCE.json.
-import { open, rgb, Screen } from "@dango/sdk/display";
-import { nowMs, sleep, print } from "@dango/sdk/system";
+import { open, rgb, Screen } from "@embedts/sdk/display";
+import { nowMs, sleep, print } from "@embedts/sdk/system";
 import {
   at,
   numberArg,
   boolArg,
   colorArg,
   Random,
-} from "@dango/sdk/game";
+} from "@embedts/sdk/game";
 interface Cell {
   x: number;
   y: number;

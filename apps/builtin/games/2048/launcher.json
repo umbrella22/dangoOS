@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "2048",
   "requires": {
+    "display": 1,
     "input.wait": 1
   },
   "entry": "scripts/main.tsx",

@@ -1,7 +1,8 @@
-import { open, rgb } from "@dango/sdk/display";
-import { at, numberArg } from "@dango/sdk/game";
-import { drawPhoto, getStringArg, listPhotos, readTouch, removePhoto } from "@dango/sdk/device";
-import { nowMs, print, sleep } from "@dango/sdk/system";
+import { open, rgb } from "@embedts/sdk/display";
+import { at, numberArg } from "@embedts/sdk/game";
+import { getStringArg, readTouch } from "@embedts/sdk/device";
+import { drawPhoto, listPhotos, removePhoto } from "@dango/album";
+import { nowMs, print, sleep } from "@embedts/sdk/system";
 
 export async function main(): Promise<void> {
   const screen = open();

@@ -1,8 +1,8 @@
 // Flappy Flight on the S31 surface. See LICENSE and SOURCE.json.
-import { open, rgb } from "@dango/sdk/display";
-import { at, boolArg, numberArg, Random, setAt } from "@dango/sdk/game";
-import { buttonPressed, getStringArg, readTouch, tone, supports } from "@dango/sdk/device";
-import { nowMs, print, sleep } from "@dango/sdk/system";
+import { open, rgb } from "@embedts/sdk/display";
+import { at, boolArg, numberArg, Random, setAt } from "@embedts/sdk/game";
+import { buttonPressed, getStringArg, readTouch, tone, supports } from "@embedts/sdk/device";
+import { nowMs, print, sleep } from "@embedts/sdk/system";
 
 interface Pipe {
   x: number;
