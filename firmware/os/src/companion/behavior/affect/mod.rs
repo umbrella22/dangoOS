@@ -88,7 +88,7 @@
 //!
 //! ## Battery baseline
 //!
-//! `EventKind::BatteryLevel` feeds the BQ27220 state of charge. It is not a
+//! `EventKind::Battery` feeds the BQ27220 state of charge. It is not a
 //! reaction: a low battery changes the resting face, so `Tired`/`Dying` replace
 //! the idle baseline while reactions and Activity still play above them.
 //! Thresholds have 3-point hysteresis so a gauge flickering around 15% cannot
@@ -308,6 +308,7 @@ pub struct AffectEngine {
     module_left_present: bool,
     /// State-of-charge driven resting face; `None` is the normal idle.
     battery_expression: Option<Expression>,
+    charging_since: Option<u64>,
     /// Sleep timers may not fire before this (last interaction + hold).
     awake_until: Option<u64>,
 }
@@ -358,6 +359,7 @@ impl AffectEngine {
             module_right_present: false,
             module_left_present: false,
             battery_expression: None,
+            charging_since: None,
             awake_until: None,
         }
     }
@@ -412,12 +414,18 @@ impl AffectEngine {
             EventKind::ButtonDouble => self.on_button_double(at, event.source),
             EventKind::MagneticApproach => self.on_magnetic_approach(at),
             EventKind::MagneticContact => self.on_magnetic_contact(at),
-            EventKind::MagneticRelease => self.on_magnetic_release(at),
+            EventKind::MagneticRelease { .. } => self.on_magnetic_release(at),
+            EventKind::MagneticWithdraw => self.magnetic_contacted = false,
             EventKind::MagneticOrbit => self.on_magnetic_orbit(at),
             EventKind::MagneticEdge { confidence } => self.on_magnetic_edge(at, confidence),
             EventKind::ModuleInserted(kind) => self.on_module_inserted(at, event.source, kind),
             EventKind::ModuleRemoved(kind) => self.on_module_removed(at, event.source, kind),
-            EventKind::BatteryLevel(percent) => self.on_battery_level(at, percent),
+            EventKind::Battery { percent, charging } => {
+                self.on_battery_level(at, percent);
+                if charging != self.charging_since.is_some() {
+                    self.charging_since = charging.then_some(event.at_ms);
+                }
+            }
             EventKind::Activity(expression) => self.on_activity(at, expression),
             kind @ (EventKind::NetworkConnection(_)
             | EventKind::BluetoothConnection(_)
@@ -546,6 +554,16 @@ impl AffectEngine {
         }
         if let Some((expression, since)) = self.business.expression(now_ms) {
             return (expression, ReactionReason::Activity, since);
+        }
+        // A two-second plug-in acknowledgement on the idle layer only.
+        // Never wake her, cover a warning, or replay a delayed gauge sample.
+        if self.idle_expression == Expression::Idle {
+            if let Some(since) = self
+                .charging_since
+                .filter(|t| now_ms.saturating_sub(*t) < 2000)
+            {
+                return (Expression::Charging, ReactionReason::Battery, since);
+            }
         }
         (
             self.idle_expression,
@@ -937,7 +955,8 @@ fn expression_intensity(expression: Expression) -> u8 {
         Expression::Curious => 40,
         Expression::Happy => 50,
         Expression::Puzzled => 60,
-        Expression::Confused => 45,
+        Expression::Confused | Expression::Annoyed => 45,
+        Expression::Charging => 30,
         Expression::Surprised => 70,
         Expression::Panic => 100,
         Expression::Angry => 90,

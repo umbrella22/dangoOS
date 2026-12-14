@@ -16,11 +16,11 @@ def check_artifacts(root: Path, elf: Path, nm: str) -> dict:
     assert not leaked, leaked
     binary = elf.read_bytes()
     assert b"native app start id=" in binary, "native app loader"
-    assert b"DANGO_S31_EMBEDTS_ABI3\0" in binary, "EmbedTS ABI marker"
+    assert b"DANGO_S31_EMBEDTS_ABI4\0" in binary, "EmbedTS ABI marker"
     tree = (root / "dependencies.txt").read_text().lower()
     assert not any(name in tree for name in ("lua-engine", "mlua", "embedts-engine", "quickjs", "embedts-builder", "tsrs_"))
     return {"elf": str(elf), "sha256": hashlib.sha256(binary).hexdigest(),
-            "elf_bytes": len(binary), "runtime": "embedts", "abi": 3}
+            "elf_bytes": len(binary), "runtime": "embedts", "abi": 4}
 
 
 def main():

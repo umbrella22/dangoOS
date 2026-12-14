@@ -70,7 +70,10 @@ pub enum EventKind {
     /// Edge-triggered: repeated contacts without a release are ignored.
     MagneticContact,
     /// Edge-triggered: ignored unless a contact is active.
-    MagneticRelease,
+    MagneticRelease {
+        near: bool,
+    },
+    MagneticWithdraw,
     MagneticOrbit,
     /// Edge change with classifier confidence `0..=100`.
     MagneticEdge {
@@ -81,7 +84,10 @@ pub enum EventKind {
     /// A module was removed from the slot named by [`SensorEvent::source`].
     ModuleRemoved(ModuleKind),
     /// BQ27220 state of charge, `0..=100`.
-    BatteryLevel(u8),
+    Battery {
+        percent: u8,
+        charging: bool,
+    },
     /// External voice/LLM Activity input. Accepts `Listening`, `Thinking`,
     /// `Speaking`, `Error` and `Idle`; other expressions are ignored.
     Activity(Expression),

@@ -70,13 +70,13 @@ fn duplicate_contact_without_release_is_ignored() {
 fn release_requires_a_contact() {
     let mut engine = AffectEngine::new(0);
 
-    engine.on_event(magnetic(100, EventKind::MagneticRelease));
+    engine.on_event(magnetic(100, EventKind::MagneticRelease { near: false }));
     assert_eq!(engine.tick(100).state.expression, Expression::Idle);
 
     engine.on_event(magnetic(1_000, EventKind::MagneticContact));
     assert_eq!(engine.tick(1_000).state.expression, Expression::Satisfied);
 
-    engine.on_event(magnetic(1_200, EventKind::MagneticRelease));
+    engine.on_event(magnetic(1_200, EventKind::MagneticRelease { near: false }));
     let release = engine.tick(1_200);
     assert_eq!(release.state.expression, Expression::Confused);
     assert_eq!(release.state.reason, ReactionReason::Magnetic);
@@ -91,10 +91,10 @@ fn duplicate_release_does_not_restart_confused() {
 
     engine.on_event(magnetic(100, EventKind::MagneticContact));
     engine.tick(100);
-    engine.on_event(magnetic(200, EventKind::MagneticRelease));
+    engine.on_event(magnetic(200, EventKind::MagneticRelease { near: false }));
     assert_eq!(engine.tick(200).state.expression, Expression::Confused);
 
-    engine.on_event(magnetic(400, EventKind::MagneticRelease));
+    engine.on_event(magnetic(400, EventKind::MagneticRelease { near: false }));
     let duplicate = engine.tick(400);
     assert_eq!(duplicate.state.expression, Expression::Confused);
 

@@ -1,12 +1,12 @@
 [workspace]
 # Device runtime components and the host-side application packaging tool.
 members = [
-    "firmware/boot/contract", "firmware/platform/s31", "firmware/boot/recovery", "firmware/voice-session", "firmware/os", "firmware/runtime/app-host", "firmware/storage", "tools/app-pack"]
+    "firmware/eeg-dsp", "firmware/boot/contract", "firmware/platform/s31", "firmware/boot/recovery", "firmware/voice-session", "firmware/os", "firmware/runtime/app-host", "firmware/storage", "tools/app-pack"]
 resolver = "2"
-exclude = ["vendor/embedts-ui-rslvgl", "vendor/embassy-usb-synopsys-otg", "vendor/esp-wifi-sys-esp32s31", "vendor/esp-radio", "vendor/esp-radio-rtos-driver", "vendor/esp-bluedroid", "vendor/esp-alloc"]
+exclude = ["vendor/embedts-ui-rslvgl", "vendor/embassy-usb-synopsys-otg", "vendor/esp-wifi-sys-esp32s31", "vendor/esp-radio", "vendor/esp-radio-rtos-driver", "vendor/esp-bluedroid", "vendor/esp-alloc", "vendor/esp-rtos"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 authors = ["umbrella22", "Claude", "GLM"]
 
@@ -97,6 +97,8 @@ embassy-usb-synopsys-otg = { path = "vendor/embassy-usb-synopsys-otg" }
 esp-wifi-sys-esp32s31 = { path = "vendor/esp-wifi-sys-esp32s31" }
 
 [patch."https://github.com/esp-rs/esp-hal"]
+# Preserve RV32F task state across preemption on S31.
+esp-rtos = { path = "vendor/esp-rtos" }
 # Expose exact per-region totals, free blocks and largest free payload.
 esp-alloc = { path = "vendor/esp-alloc" }
 # S31 controller linked-list buffers require internal RAM even with a PSRAM heap.

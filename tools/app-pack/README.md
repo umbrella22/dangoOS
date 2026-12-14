@@ -1,6 +1,6 @@
 # app-pack
 
-从 ABI 3 应用包创建新的 LittleFS system 镜像。工具使用指定目录下的已编译 `.etapp`、清单和资源。仓库内置应用的 `.ts` 清单自动转换为同路径的 `.etapp`，TypeScript 源文件留在源码树。输出目录必须尚不存在。
+从 ABI 4 应用包创建新的 LittleFS system 镜像。工具使用指定目录下的已编译 `.etapp`、清单和资源。仓库内置应用的 `.ts` 清单自动转换为同路径的 `.etapp`，TypeScript 源文件留在源码树。输出目录必须尚不存在。
 
 在仓库根目录执行：
 
@@ -33,7 +33,7 @@ cargo test -p app-pack --offline
 `skins` 校验公开的 NAND 团子资源目录：每套恰好包含 `fox.bin` 和 `skin.json`，
 角色 ID、版本、画布、大小和 CRC 符合设备契约，全部图像可被设备解码器解析。
 输出 JSON 清单包含每套资源的名称、版本、文件大小与 SHA-256，供发布打包器使用。
-四套资源（含 `default` 心月狐）由发布包中的 USB 安装器写入 NAND，不加入 NOR 的 system 镜像。
+随包的 v4 资源（含 `default` 心月狐和 `gemini`）由发布包中的 USB 安装器写入 NAND，不加入 NOR 的 system 镜像。
 `placeholder` 是内置虚影的保留 ID，不能用资源包覆盖。
 
 应用正常运行的存储根为 `/data/appdata/<id>`；USB 下载更新写入 `/data/apps/<id>`，

@@ -8,6 +8,7 @@
     tools/device/console.py status | reboot [--follow]
     tools/device/console.py skin-push <skin-dir> [--select] [--follow]
     tools/device/console.py skin-select <id> | skin-rm <id> | skin-ls
+    tools/device/console.py eeg-push FILE.eeg | eeg-open | eeg-status | eeg-last
     tools/device/console.py brain-status
     tools/device/console.py photo-push <image> [--name subdir/name.jpg] [--run]
     tools/device/console.py recovery | boot-status
@@ -103,17 +104,21 @@ class Device:
             if chunk:
                 self.buf += chunk
 
-    def reply(self, timeout=20.0):
+    def reply(self, timeout=20.0, expected=None):
         for line in self.lines(time.monotonic() + timeout):
-            if line.startswith("@ok") or line.startswith("@err"):
+            if line.startswith("@err"):
                 return line
-            if self.echo or line.startswith(("@bt-", "@wifi-ap ", "@voice-heap ", "@voice-error ", "@voice-record ")):
+            if line.startswith("@ok") and (
+                expected is None or line == expected or line.startswith(expected + " ")
+            ):
+                return line
+            if self.echo or line.startswith(("@eeg-", "@bt-", "@wifi-ap ", "@voice-heap ", "@voice-error ", "@voice-record ")):
                 print(line)
         raise SystemExit("no reply from the device (is the port right, is the firmware new enough?)")
 
-    def command(self, text, timeout=20.0, check=True):
+    def command(self, text, timeout=20.0, check=True, expected=None):
         self.write_all((PREFIX + text + "\n").encode())
-        line = self.reply(timeout)
+        line = self.reply(timeout, expected=expected)
         if check and not line.startswith("@ok"):
             raise SystemExit(f"{text.split()[0]}: {line}")
         return line
@@ -382,6 +387,31 @@ def push_photo(dev, rel, data, run=False):
         dev.command("run photo")
 
 
+def push_eeg(dev, path):
+    with open(path, "rb") as recording:
+        size = os.fstat(recording.fileno()).st_size
+        if not 91 <= size <= 0x7fffffff:
+            raise ValueError("invalid EEG file size")
+        crc = 0
+        for block in iter(lambda: recording.read(65536), b""):
+            crc = zlib.crc32(block, crc)
+        recording.seek(0)
+        dev.command("eeg-begin", expected="@ok eeg-begin")
+        dev.command(f"file replay.eeg {size} {crc:08x}", expected="@ok ready replay.eeg")
+        remaining = size
+        while remaining:
+            block = recording.read(min(65536, remaining))
+            if not block:
+                raise OSError("EEG source was truncated during transfer")
+            dev.write_all(block)
+            remaining -= len(block)
+        receipt = dev.reply(timeout=120, expected="@ok file replay.eeg")
+        if receipt != "@ok file replay.eeg":
+            raise OSError(receipt)
+        print(dev.command("eeg-commit", timeout=30, expected="@ok eeg-commit"),
+              f"{size} B -> /data/eeg/replay.eeg")
+
+
 def response_fields(text):
     return dict(word.split("=", 1) for word in text.split() if "=" in word)
 
@@ -440,11 +470,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     camera = ("camera-status", "camera-start", "camera-stop", "camera-capture")
     audio = ("audio-status", "audio-stop", "audio-play", "audio-record", "audio-volume", "audio-mute")
+    eeg = ("eeg-push", "eeg-open", "eeg-close", "eeg-status", "eeg-last")
     voice = ("voice-status", "voice-toggle", "voice-cancel", "voice-reload", "voice-config-push", "voice-font-push", "voice-ask", "voice-read", "voice-page")
     wireless = ("wifi-status", "wifi-on", "wifi-scan", "wifi-connect", "wifi-disconnect", "wifi-off", "wifi-saved", "wifi-saved-connect", "wifi-forget", "wifi-auto", "bt-status", "bt-on", "bt-off", "bt-restart")
     updates = ("update-status", "update-check", "update-install", "update-cancel", "update-url")
     updates += ("update-proxy",)
-    ap.add_argument("action", choices=["bundle-push", "fonts-push", "fonts-status", "push", "run", "stop", "reload", "ls", "rm", "rmdata", "status", "reboot", "skin-push", "skin-select", "skin-rm", "skin-ls", "brain-status", "photo-push", "recovery", "boot-status", "nand-info", "nand-status", "nand-format", "power-status", "screen-off", "screen-on", *wireless, *camera, *updates, *audio, *voice])
+    ap.add_argument("action", choices=["bundle-push", "fonts-push", "fonts-status", "push", "run", "stop", "reload", "ls", "rm", "rmdata", "status", "reboot", "skin-push", "skin-select", "skin-rm", "skin-ls", "brain-status", "photo-push", "recovery", "boot-status", "nand-info", "nand-status", "nand-format", "power-status", "screen-off", "screen-on", *eeg, *wireless, *camera, *updates, *audio, *voice])
     ap.add_argument("target", nargs="?", help="app/skin directory, app/skin id or photo file")
     ap.add_argument("--name", help="photo path relative to Album photos (photo-push only)")
     ap.add_argument("--select", action="store_true", help="select after skin-push")
@@ -453,9 +484,13 @@ def main():
     ap.add_argument("--port", help="console port (default: the first /dev/cu.usbmodem*)")
     ap.add_argument("--verbose", "-v", action="store_true", help="print device log lines while waiting")
     ap.add_argument("--duration-ms", type=int, default=1000, help="audio-record duration in milliseconds")
+    ap.add_argument("--source", choices=("nor", "nand"), help="EEG recording for eeg-open")
+    ap.add_argument("--mode", choices=("preload", "paced", "fast"), help="EEG timing for eeg-open")
     args = ap.parse_args()
 
-    needs_target = args.action in ("bundle-push", "fonts-push", "push", "run", "rm", "rmdata", "skin-push", "skin-select", "skin-rm", "photo-push", "screen-off", "wifi-connect", "wifi-saved-connect", "wifi-forget", "wifi-auto", "update-url", "update-proxy", "audio-play", "audio-record", "audio-volume", "audio-mute", "voice-config-push", "voice-font-push", "voice-ask", "voice-page")
+    if (args.source or args.mode) and (args.action != "eeg-open" or not (args.source and args.mode)):
+        ap.error("--source and --mode select a profile together for eeg-open")
+    needs_target = args.action in ("eeg-push", "bundle-push", "fonts-push", "push", "run", "rm", "rmdata", "skin-push", "skin-select", "skin-rm", "photo-push", "screen-off", "wifi-connect", "wifi-saved-connect", "wifi-forget", "wifi-auto", "update-url", "update-proxy", "audio-play", "audio-record", "audio-volume", "audio-mute", "voice-config-push", "voice-font-push", "voice-ask", "voice-page")
     if needs_target != bool(args.target):
         ap.error(f"{args.action} {'needs' if needs_target else 'takes no'} target")
     if args.action == "screen-off" and (not re.fullmatch(r"[0-9]+", args.target) or not 1 <= int(args.target) <= 60):
@@ -539,6 +574,17 @@ def main():
                 print(dev.command(voice_command, timeout=30.0))
             if args.follow:
                 dev.follow()
+        finally:
+            dev.ser.close()
+        return
+    if args.action in eeg:
+        try:
+            if args.action == "eeg-push":
+                push_eeg(dev, args.target)
+            else:
+                command = f"eeg-open {args.source} {args.mode}" if args.source else args.action
+                expected = "@ok eeg navigation" if args.action in ("eeg-open", "eeg-close") else "@ok eeg"
+                print(dev.command(command, expected=expected))
         finally:
             dev.ser.close()
         return

@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/esp-rs/esp-hal",
+  "revision": "33f9b0f7c36ac47edbd015808b5399090fc1f9b6",
+  "directory": "esp-rtos",
+  "local_changes": [
+    "Use revision-pinned dependencies outside the upstream monorepo.",
+    "Preserve all F registers and fcsr during a hard-float ESP32-S31 task switch."
+  ]
+}

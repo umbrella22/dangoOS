@@ -19,7 +19,7 @@ pub(super) async fn sensors(app: &mut MosaicoApp, runtime: &mut Runtime) -> Drai
     let mut sensors_changed = false;
     #[cfg(feature = "display-metrics")]
     let (mut work_us, mut yield_us) = (0, 0);
-    while let Ok(event) = SENSOR_EVENTS.try_receive() {
+    while let Some(event) = SENSOR_EVENTS.pop() {
         #[cfg(feature = "display-metrics")]
         let work_started = now_us();
         sensor_count = sensor_count.saturating_add(1);

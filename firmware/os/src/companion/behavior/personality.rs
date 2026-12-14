@@ -91,7 +91,7 @@ impl PersonaReaction {
         match self {
             Self::Curious => Expression::Curious,
             Self::Puzzled => Expression::Puzzled,
-            Self::Annoyed => Expression::Confused,
+            Self::Annoyed => Expression::Annoyed,
             Self::Angry => Expression::Angry,
             Self::Petted => Expression::Satisfied,
         }

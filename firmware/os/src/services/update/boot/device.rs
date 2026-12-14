@@ -6,7 +6,10 @@ use core::{
     cell::RefCell,
     sync::atomic::{AtomicBool, AtomicU8, Ordering},
 };
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Instant, Timer};
+
+static CONFIRM: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 static HANDOFF: AtomicBool = AtomicBool::new(false);
 static PAUSE_UI: AtomicBool = AtomicBool::new(false);
@@ -121,30 +124,60 @@ pub fn selftest(boot_ready: bool) {
         && VM_OK.load(Ordering::Acquire)
         && crate::services::display::status::FIRST_FRAME.load(Ordering::Acquire)
         && crate::shell::runtime::HEARTBEATS.load(Ordering::Acquire) >= 2;
-    if !critical_section::with(|cs| {
+    if critical_section::with(|cs| {
         HEALTH
             .borrow_ref_mut(cs)
             .observe(Instant::now().as_millis(), healthy)
     }) {
-        return;
+        CONFIRM.signal(());
     }
-    if storage::verify_layout().is_err() || !booted_main() {
-        return;
-    }
-    let Ok(r) = record() else {
-        return;
-    };
-    let confirmed = match r.state {
-        State::Ready => true,
-        State::Testing => {
-            boot_contract::append(&mut BootFlash, State::Ready, r.image_bytes, r.sha256).is_ok()
+}
+
+// NOR operations belong on the service executor. Never hold the queue or
+// health lock across a read, erase, write or verification.
+#[embassy_executor::task]
+pub(crate) async fn confirm_task() {
+    loop {
+        CONFIRM.wait().await;
+        if let Err(reason) = confirm() {
+            let delay = critical_section::with(|cs| {
+                HEALTH.borrow_ref_mut(cs).failed(Instant::now().as_millis())
+            });
+            log::warn!("boot: confirmation failed: {reason}; retry in {delay} ms");
+            continue;
         }
-        _ => false,
-    };
-    if confirmed {
         BOOT_STATE.store(State::Ready as u8, Ordering::Release);
         CONFIRMED.store(true, Ordering::Release);
         log::info!("boot: main health confirmed {}", health());
+        return;
+    }
+}
+
+fn confirm() -> Result<(), &'static str> {
+    if storage::verify_layout().is_err() || !booted_main() {
+        return Err("partition layout");
+    }
+    let r = record()?;
+    // A queued request can outlive its health window. Check immediately
+    // before committing, without letting a delayed worker extend the window.
+    if crate::services::power::button_task::shutdown_requested()
+        || active()
+        || !critical_section::with(|cs| HEALTH.borrow_ref(cs).fresh(Instant::now().as_millis()))
+    {
+        return Err("health expired or shutdown");
+    }
+    match r.state {
+        State::Ready => Ok(()),
+        State::Testing => {
+            boot_contract::append(&mut BootFlash, State::Ready, r.image_bytes, r.sha256)
+                .map(drop)
+                .map_err(|e| match e {
+                    boot_contract::Error::Io(_) => "journal I/O",
+                    boot_contract::Error::Verify => "journal verification",
+                    boot_contract::Error::Generation => "journal generation",
+                })
+        }
+        _ => Err("ineligible boot record"),
     }
 }
 

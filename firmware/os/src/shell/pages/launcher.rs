@@ -24,7 +24,7 @@ struct Tile {
     color: Color,
 }
 
-const NATIVE_TILES: [Tile; 4] = [
+const NATIVE_TILES: [Tile; 5] = [
     Tile {
         app: AppId::Settings,
         icon: symbol::SETTINGS,
@@ -44,6 +44,11 @@ const NATIVE_TILES: [Tile; 4] = [
         app: AppId::Camera,
         icon: symbol::IMAGE,
         color: GREEN,
+    },
+    Tile {
+        app: AppId::EegReplay,
+        icon: "EEG",
+        color: Color::rgb(20, 98, 115),
     },
 ];
 
@@ -140,7 +145,11 @@ pub fn launcher(registry: &Registry) -> View<AppMsg> {
             tile(
                 Key::Named(t.app.key()),
                 t.app,
-                TileFace::Symbol(t.icon, t.color),
+                if t.app == AppId::EegReplay {
+                    TileFace::Letter(t.icon.into(), t.color)
+                } else {
+                    TileFace::Symbol(t.icon, t.color)
+                },
                 t.app.title(),
                 false,
                 None,

@@ -79,7 +79,7 @@ checksum = "c583acf993cf4245c4acb0a2cc2ab1f9cc097de73411bb6d3647ff6af2b1013d"
 
 [[package]]
 name = "app-host"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "cc",
  "serde",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "app-pack"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "app-host",
  "fs",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "board-s31"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "boot-contract",
  "embassy-futures",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "boot-contract"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "md-5",
  "sha2 0.10.9",
@@ -727,6 +727,14 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "eeg-dsp"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "libm",
 ]
 
 [[package]]
@@ -1364,7 +1372,6 @@ dependencies = [
 [[package]]
 name = "esp-rtos"
 version = "0.4.0"
-source = "git+https://github.com/esp-rs/esp-hal?rev=33f9b0f7c36ac47edbd015808b5399090fc1f9b6#33f9b0f7c36ac47edbd015808b5399090fc1f9b6"
 dependencies = [
  "allocator-api2",
  "defmt",
@@ -1651,7 +1658,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "fs"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "cc",
 ]
@@ -2199,12 +2206,13 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "os"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "app-host",
  "board-s31",
  "boot-contract",
  "critical-section",
+ "eeg-dsp",
  "embassy-executor",
  "embassy-futures",
  "embassy-net",
@@ -2229,7 +2237,9 @@ dependencies = [
  "esp-sync",
  "esp32s31",
  "fs",
+ "futures-util",
  "getrandom",
+ "heapless 0.9.3",
  "jpeg-encoder",
  "libm",
  "log",
@@ -2497,7 +2507,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "recovery"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "board-s31",
  "boot-contract",
@@ -3302,7 +3312,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice-session"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "fs",
  "serde_json",

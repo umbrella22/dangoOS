@@ -24,7 +24,10 @@ fn native_boot_retains_early_module_battery_and_light_inputs() {
         SensorEvent {
             at_ms: 20,
             source: EventSource::Battery,
-            kind: EventKind::BatteryLevel(3),
+            kind: EventKind::Battery {
+                percent: 3,
+                charging: false,
+            },
         },
         SensorEvent {
             at_ms: 30,
@@ -274,7 +277,10 @@ fn a_low_battery_face_is_the_resting_layer() {
     runtime.on_sensor(SensorEvent {
         at_ms: 1_000,
         source: EventSource::Battery,
-        kind: EventKind::BatteryLevel(10),
+        kind: EventKind::Battery {
+            percent: 10,
+            charging: false,
+        },
     });
     assert_eq!(runtime.expression(), Expression::Tired);
 }

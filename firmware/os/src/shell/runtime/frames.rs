@@ -20,6 +20,7 @@ pub(crate) struct Frames {
     pub slide: Slide,
     pub clear_on_fox: bool,
     pub last_camera_frame: u32,
+    pub last_eeg: Option<crate::services::eeg::Stamp>,
     pub management_frame_submitted: bool,
     pub saving_frame_submitted: u32,
     pub skin_loading_rendered: bool,
@@ -31,6 +32,7 @@ impl Frames {
             slide: Slide::Idle,
             clear_on_fox: false,
             last_camera_frame: 0,
+            last_eeg: None,
             management_frame_submitted: false,
             saving_frame_submitted: 0,
             skin_loading_rendered: false,
@@ -144,6 +146,19 @@ impl Frames {
             let _ = crate::shell::theme::font::metrics::take();
             #[cfg(feature = "display-metrics")]
             let render_started = now_us();
+            let stamp = app
+                .eeg
+                .as_ref()
+                .map(|s| s.stamp)
+                .filter(|s| app.page() == Page::App(AppId::EegReplay) && s.window != 0);
+            let retry = stamp.is_some() && crate::services::eeg::device::take_retry();
+            if stamp.is_some() && (retry || stamp != self.last_eeg) {
+                // Force the reconciled snapshot into the shadow before tagging the lease.
+                if retry {
+                    port.invalidate_all();
+                }
+                port.render_now();
+            }
             port.poll_pointer();
             #[cfg(feature = "display-metrics")]
             let poll_flush = lvgl_port::take_flush_stats();
@@ -195,7 +210,9 @@ impl Frames {
                     }
                 }
             }
-            if let Some((screen, damage)) = port.take_frame() {
+            if let Some((mut screen, damage)) = port.take_frame() {
+                screen.eeg = stamp;
+                self.last_eeg = stamp;
                 #[cfg(feature = "display-metrics")]
                 let draw_end_us = now_us();
                 #[cfg(feature = "display-metrics")]

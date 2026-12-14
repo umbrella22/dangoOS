@@ -1,7 +1,6 @@
 //! Staged file transfers, CRC completion and atomic publication boundaries.
 use super::{
-    Effect, Session, Upload, UploadKind, DATA_APPS, DEPTH_MAX, FILE_MAX, PHOTO_ROOT, PHOTO_STAGING,
-    STAGING,
+    Effect, Session, Upload, UploadKind, DEPTH_MAX, FILE_MAX, PHOTO_ROOT, PHOTO_STAGING, STAGING,
 };
 use crate::apps::registry::{self, id_is_valid, MANIFEST, MANIFEST_MAX_BYTES};
 use ::fs::{Errno, Kind, OpenFlags, Vfs};
@@ -34,24 +33,35 @@ impl Session {
                 up.failed = Some(e);
             }
         }
+        if let Some(check) = up.eeg.as_mut() {
+            check.feed(chunk);
+        }
         up.crc = crate::formats::crc32::update(up.crc, chunk);
         up.left -= n as u32;
         if up.left == 0 {
             let up = self.upload.take().expect("upload");
             let closed = vfs.close(up.fd);
+            let eeg_invalid = up.eeg.and_then(|check| check.finish().err());
             let crc = !up.crc;
             if matches!(
                 self.kind,
                 UploadKind::Photo
+                    | UploadKind::Eeg
                     | UploadKind::Fonts
                     | UploadKind::VoiceConfig
                     | UploadKind::VoiceFont
             ) {
-                self.completed_file = (up.failed.is_none() && closed.is_ok() && crc == up.want)
-                    .then(|| up.rel.clone());
+                self.completed_file = (up.failed.is_none()
+                    && closed.is_ok()
+                    && crc == up.want
+                    && eeg_invalid.is_none())
+                .then(|| up.rel.clone());
             }
             let reply = match (up.failed, closed) {
                 (Some(e), _) | (None, Err(e)) => format!("@err file {}: {e}", up.rel),
+                _ if eeg_invalid.is_some() => {
+                    format!("@err file {}: {}", up.rel, eeg_invalid.unwrap())
+                }
                 _ if crc != up.want => {
                     format!("@err file {}: crc {crc:08x} != {:08x}", up.rel, up.want)
                 }
@@ -70,6 +80,7 @@ impl Session {
             UploadKind::App => STAGING,
             UploadKind::Skin => crate::companion::skins::STAGING,
             UploadKind::Photo => PHOTO_STAGING,
+            UploadKind::Eeg => crate::services::eeg::STAGING,
             UploadKind::Fonts => crate::services::resources::fonts::STAGING,
             UploadKind::VoiceConfig => crate::services::voice::config::STAGING,
             UploadKind::VoiceFont => crate::services::resources::voice_font::STAGING,
@@ -149,7 +160,12 @@ impl Session {
         {
             return Err("voice font requires font.bin of 16 bytes..5 MiB".into());
         }
-        if size > FILE_MAX && self.kind != UploadKind::VoiceFont {
+        if self.kind == UploadKind::Eeg
+            && (rel != "replay.eeg" || size < 91 || size > i32::MAX as u32)
+        {
+            return Err("expected a complete replay.eeg recording".into());
+        }
+        if size > FILE_MAX && !matches!(self.kind, UploadKind::VoiceFont | UploadKind::Eeg) {
             return Err(format!("{rel} is larger than {FILE_MAX} bytes"));
         }
         let path = format!("{}/{id}/{rel}", self.staging_root());
@@ -167,6 +183,7 @@ impl Session {
             crc: !0,
             want,
             failed: None,
+            eeg: (self.kind == UploadKind::Eeg).then(Default::default),
         });
         Ok(())
     }
@@ -214,19 +231,12 @@ impl Session {
         if self.kind != UploadKind::App || self.staging.as_deref() != Some(id) {
             return Err(format!("commit {id}: not staged"));
         }
-        crate::apps::lifecycle::uninstall::ensure_ready(vfs, id)?;
         let staged = format!("{STAGING}/{id}");
         let text = registry::read_text(vfs, &format!("{staged}/{MANIFEST}"), MANIFEST_MAX_BYTES)?;
         let m = registry::parse_manifest(&text, id)?;
         let entry = format!("{staged}/{}", m.entry);
         registry::read_native(vfs, &entry)?;
-        let target = format!("{DATA_APPS}/{id}");
-        match vfs.remove_tree(&target) {
-            Ok(()) | Err(Errno::NOENT) => {}
-            Err(e) => return Err(format!("{target}: {e}")),
-        }
-        vfs.rename(&staged, &target)
-            .map_err(|e| format!("rename: {e}"))?;
+        crate::apps::lifecycle::publish(vfs, id, &staged)?;
         let _ = vfs.remove_tree(self.staging_root());
         self.staging = None;
         out(Effect::Reload {

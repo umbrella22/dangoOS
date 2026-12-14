@@ -6,7 +6,7 @@ use super::{
         self, clock_us, controls_blocked, publish_lvgl, read_package, wait_for_stop, LVGL_REPLY,
     },
     host::{self, HostError},
-    image, input, photos,
+    image, photos,
 };
 use crate::apps::registry::NativeApp;
 use alloc::{
@@ -91,6 +91,7 @@ enum Wait {
     Present,
     Json(JsonRequest),
     View(Vec<u8>),
+    Input(bool, u32),
 }
 
 struct JsonRequest {
@@ -105,7 +106,7 @@ fn stopped() -> HostError {
 }
 
 impl JsonRequest {
-    async fn filesystem(self, root: String) -> Result<String, HostError> {
+    async fn filesystem(self, root: String, assets: Option<String>) -> Result<String, HostError> {
         crate::platform::runtime::executors::services::run(move || {
             if controls_blocked() {
                 return Err(stopped());
@@ -118,7 +119,14 @@ impl JsonRequest {
                     "photos.remove" => {
                         photos::remove(vfs, &root, &self.args).map(|value| value.to_string())
                     }
-                    operation => host::storage(vfs, &root, operation, &self.args, JSON_REPLY_MAX),
+                    operation => host::storage(
+                        vfs,
+                        &root,
+                        assets.as_deref(),
+                        operation,
+                        &self.args,
+                        JSON_REPLY_MAX,
+                    ),
                 })
             })
             .map_err(|error| HostError::new(error.0, format!("storage unavailable: {error}")))?
@@ -130,9 +138,11 @@ impl JsonRequest {
 struct Session<'a> {
     board: Board<'a>,
     args: &'a str,
+    assets: Option<String>,
     wait: Cell<Option<Wait>>,
     reply: Cell<i32>,
     service_reply: RefCell<Option<Result<Vec<u8>, HostError>>>,
+    input_reply: RefCell<Option<super::motion::Packet>>,
 }
 
 impl Session<'_> {
@@ -156,6 +166,7 @@ impl Session<'_> {
             reply,
             request_json,
             request_view,
+            request_input,
             reply_service,
         }
     }
@@ -249,7 +260,7 @@ impl Session<'_> {
         let value = match request.operation.as_str() {
             "photos.draw" if album => self.draw_photo(args, root).await?,
             "photos.list" | "photos.remove" if album => {
-                let reply = request.filesystem(root.into()).await?;
+                let reply = request.filesystem(root.into(), None).await?;
                 if reply.len() > JSON_REPLY_MAX {
                     return Err(host::invalid("album reply exceeds maximum size"));
                 }
@@ -257,13 +268,17 @@ impl Session<'_> {
             }
             op if op.starts_with("storage.") => {
                 return request
-                    .filesystem(root.into())
+                    .filesystem(root.into(), self.assets.clone())
                     .await
                     .map(String::into_bytes);
             }
-            "input.touch" => {
-                host::count(&host::arguments(args)?, 0)?;
-                json!(input::snapshot())
+            "system.supports" => {
+                let args = host::arguments(args)?;
+                host::count(&args, 2)?;
+                let name = host::text(&args[0])?;
+                let version = host::unsigned_integer(&args[1])
+                    .ok_or_else(|| host::invalid("invalid service version"))?;
+                json!(super::capabilities::supports(self.board.id, name, version))
             }
             "app.string_arg" => {
                 let args = host::arguments(args)?;
@@ -320,6 +335,20 @@ impl Session<'_> {
                 self.service_reply.replace(Some(result));
                 return !controls_blocked();
             }
+            Wait::Input(motion, timeout) => {
+                let read = super::motion::read(
+                    motion,
+                    timeout,
+                    LIVE.load(Ordering::Relaxed),
+                    PEAK.load(Ordering::Relaxed),
+                );
+                let result = match select(wait_for_stop(), read).await {
+                    Either::First(()) => return false,
+                    Either::Second(bytes) => bytes,
+                };
+                self.input_reply.replace(Some(result));
+                return !controls_blocked();
+            }
             Wait::View(request) => {
                 let result = match select(wait_for_stop(), self.view(request)).await {
                     Either::First(()) => return false,
@@ -357,18 +386,35 @@ unsafe fn session<'a>(context: *const c_void) -> &'a Session<'a> {
     unsafe { &*context.cast::<Session<'a>>() }
 }
 
+// Only the foreground task calls the app allocator; host allocations are excluded.
+static LIVE: AtomicU32 = AtomicU32::new(0);
+static PEAK: AtomicU32 = AtomicU32::new(0);
+static ALLOCS: AtomicU32 = AtomicU32::new(0);
 extern "C" fn alloc_bytes(size: usize, align: usize) -> *mut u8 {
+    if size == 0 {
+        return core::ptr::null_mut();
+    }
     let Ok(layout) = Layout::from_size_align(size, align) else {
         return core::ptr::null_mut();
     };
-    // SAFETY: the Rust allocator contract supplies non-zero layouts.
-    unsafe { device::alloc(layout) }
+    // SAFETY: layout is valid and non-zero.
+    let ptr = unsafe { device::alloc(layout) };
+    if !ptr.is_null() {
+        let live = LIVE.fetch_add(size as u32, Ordering::Relaxed) + size as u32;
+        PEAK.fetch_max(live, Ordering::Relaxed);
+        ALLOCS.fetch_add(1, Ordering::Relaxed);
+    }
+    ptr
 }
 
 unsafe extern "C" fn free_bytes(ptr: *mut u8, size: usize, align: usize) {
+    if size == 0 || ptr.is_null() {
+        return;
+    }
     if let Ok(layout) = Layout::from_size_align(size, align) {
         // SAFETY: the app must return the original allocation and layout.
         unsafe { device::dealloc(ptr, layout) };
+        LIVE.fetch_sub(size as u32, Ordering::Relaxed);
     }
 }
 
@@ -480,14 +526,27 @@ unsafe extern "C" fn request_view(context: *const c_void, bytes: abi::Bytes) -> 
     if bytes.len == 0 || bytes.len > wire::REQUEST_BYTES_MAX {
         return abi::FAILED;
     }
-    let request = unsafe { bytes.as_slice() }.to_vec();
-    request_service(unsafe { session(context) }, Wait::View(request))
+    request_service(
+        unsafe { session(context) },
+        Wait::View(unsafe { bytes.as_slice() }.to_vec()),
+    )
+}
+
+unsafe extern "C" fn request_input(context: *const c_void, kind: u32, timeout_ms: u32) -> i32 {
+    if kind > 1 {
+        return abi::FAILED;
+    }
+    request_service(
+        unsafe { session(context) },
+        Wait::Input(kind == 1, timeout_ms),
+    )
 }
 
 fn request_service(session: &Session<'_>, request: Wait) -> i32 {
     let status = session.request(request);
     if status == abi::COMPLETE {
         session.service_reply.replace(None);
+        session.input_reply.replace(None);
     }
     status
 }
@@ -495,10 +554,14 @@ fn request_service(session: &Session<'_>, request: Wait) -> i32 {
 unsafe extern "C" fn reply_service(context: *const c_void, output: *mut abi::ServiceReply) {
     let session = unsafe { session(context) };
     let reply = session.service_reply.borrow();
+    let input = session.input_reply.borrow();
     let (code, bytes) = match reply.as_ref() {
         Some(Ok(value)) => (abi::COMPLETE, value.as_slice()),
         Some(Err(error)) => (error.code, error.message.as_bytes()),
-        None => (abi::FAILED, b"missing native host reply".as_slice()),
+        None => match input.as_ref() {
+            Some(packet) => (abi::COMPLETE, packet.as_slice()),
+            None => (abi::FAILED, b"missing native host reply".as_slice()),
+        },
     };
     // The module reads this borrowed span before its next request.
     unsafe {
@@ -520,17 +583,32 @@ pub(super) async fn run(app: &NativeApp) -> Result<(), String> {
     let session = Session {
         board: Board::new(&app.id),
         args: &app.args_json,
+        assets: ["/data/apps", "/system/apps"]
+            .into_iter()
+            .map(|dir| format!("{dir}/{}", app.id))
+            .find(|dir| {
+                app.entry
+                    .strip_prefix(dir.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            }),
         wait: Cell::new(None),
         reply: Cell::new(abi::FAILED),
         service_reply: RefCell::new(None),
+        input_reply: RefCell::new(None),
     };
     let api = session.api(app.args_json.as_bytes());
     let mut state = core::ptr::null_mut();
 
+    super::motion::reset();
+    for counter in [&LIVE, &PEAK, &ALLOCS] {
+        counter.store(0, Ordering::Relaxed);
+    }
     log::info!("native app start id={}", app.id);
+    let started = clock_us();
     // SAFETY: the loaded code, Api and state are live for the whole run. This
     // task polls the module serially. No Rust future crosses the ABI.
     let initial = unsafe { (program.entry)(abi::START, &api, &mut state) };
+    let mut longest = clock_us().saturating_sub(started);
     let run = async {
         let mut status = initial;
         loop {
@@ -546,14 +624,25 @@ pub(super) async fn run(app: &NativeApp) -> Result<(), String> {
             if !session.service(wait, &root).await {
                 return Ok(());
             }
+            let started = clock_us();
             // SAFETY: same live module and state, after completing its pending request.
             status = unsafe { (program.entry)(abi::POLL, &api, &mut state) };
+            longest = longest.max(clock_us().saturating_sub(started));
         }
     };
     let result = run.await;
     // SAFETY: the host request has finished or released its waiter. Drop module
     // state while its code and allocator callbacks are still live.
     let stopped = unsafe { (program.entry)(abi::STOP, &api, &mut state) };
+    super::motion::reset();
+    log::info!(
+        "native stats id={} live={} peak={} allocs={} max_poll_us={}",
+        app.id,
+        LIVE.load(Ordering::Relaxed),
+        PEAK.load(Ordering::Relaxed),
+        ALLOCS.load(Ordering::Relaxed),
+        longest
+    );
     session.board.close();
     crate::services::feedback::lights::app_release();
     log::info!(

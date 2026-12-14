@@ -5,17 +5,17 @@ use alloc::string::String;
 
 const MAGIC: &[u8; 8] = b"DGTSAOT\0";
 const HEADER: usize = 36;
-pub(super) const ABI_VERSION: u32 = 3;
+pub(crate) const ABI_VERSION: u32 = 4;
 
 #[cfg(target_os = "none")]
 #[used]
-static EMBEDTS_IMAGE_ABI: &[u8] = b"DANGO_S31_EMBEDTS_ABI3\0";
-const _: () = assert!(ABI_VERSION == 3);
+static EMBEDTS_IMAGE_ABI: &[u8] = b"DANGO_S31_EMBEDTS_ABI4\0";
+const _: () = assert!(ABI_VERSION == 4);
 pub const MAX_BYTES: usize = 256 * 1024;
 
 #[cfg(test)]
 pub(crate) const TEST_IMAGE: &[u8; 40] =
-    b"DGTSAOT\0\x03\0\0\0\0\0\0\0\x04\0\0\0\x04\0\0\0\0\0\0\0\x04\0\0\0\0\0\0\0\x67\x80\0\0";
+    b"DGTSAOT\0\x04\0\0\0\0\0\0\0\x04\0\0\0\x04\0\0\0\0\0\0\0\x04\0\0\0\0\0\0\0\x67\x80\0\0";
 
 pub fn is_entry(path: &str) -> bool {
     path.ends_with(".etapp")

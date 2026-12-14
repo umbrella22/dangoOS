@@ -38,6 +38,9 @@ impl Session {
                     | "commit"
                     | "rm"
                     | "rmdata"
+                    | "eeg-begin"
+                    | "eeg-commit"
+                    | "eeg-open"
                     | "photo-begin"
                     | "photo-commit"
             )
@@ -61,6 +64,9 @@ impl Session {
             ("recovery", []) => {
                 out(Effect::Recovery);
                 return;
+            }
+            ("ts-capabilities", [id, name]) if id_is_valid(id) => {
+                crate::apps::ts::capabilities::describe(id, name)
             }
             ("hello", []) => Ok(format!("hello mosaico-push {VERSION}")),
             (verb, args) if verb.starts_with("agent-") => {
@@ -315,6 +321,51 @@ impl Session {
                     ),
                     fonts::STAMP
                 ))
+            }
+            ("eeg-open", [source, mode]) => {
+                if let Some(cfg) = crate::services::eeg::Config::parse(source, mode) {
+                    out(Effect::EegNavigate(crate::services::eeg::Navigation::Open(
+                        Some(cfg),
+                    )));
+                } else {
+                    out(Effect::Reply(
+                        "@err eeg-open nor|nand preload|paced|fast".into(),
+                    ));
+                }
+                return;
+            }
+            ("eeg-close", []) => {
+                out(Effect::EegNavigate(crate::services::eeg::Navigation::Close));
+                return;
+            }
+            ("eeg-open", []) => {
+                out(Effect::EegNavigate(crate::services::eeg::Navigation::Open(
+                    None,
+                )));
+                return;
+            }
+            ("eeg-status" | "eeg-last", []) => {
+                out(Effect::EegStatus {
+                    last: verb == "eeg-last",
+                });
+                return;
+            }
+            ("eeg-begin", []) => self
+                .begin(vfs, "recording", UploadKind::Eeg)
+                .map(|_| "eeg-begin".into()),
+            ("eeg-commit", [])
+                if self.kind == UploadKind::Eeg
+                    && self.completed_file.as_deref() == Some("replay.eeg") =>
+            {
+                let src = format!("{}/recording/replay.eeg", crate::services::eeg::STAGING);
+                vfs.rename(&src, crate::services::eeg::NAND_PATH)
+                    .map_err(|e| format!("EEG publish: {e}"))
+                    .map(|_| {
+                        self.staging = None;
+                        self.completed_file = None;
+                        let _ = vfs.remove_tree(crate::services::eeg::STAGING);
+                        "eeg-commit".into()
+                    })
             }
             ("photo-begin", []) => self
                 .begin(vfs, "photo", UploadKind::Photo)

@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod camera;
 pub mod display;
+pub mod eeg;
 #[cfg(target_os = "none")]
 pub(crate) mod feedback;
 pub mod input;

@@ -21,7 +21,7 @@ pub fn reaches_fox_off_home(kind: &crate::companion::behavior::affect::EventKind
     use crate::companion::behavior::affect::EventKind;
     matches!(
         kind,
-        EventKind::BatteryLevel(_)
+        EventKind::Battery { .. }
             | EventKind::ModuleInserted(_)
             | EventKind::ModuleRemoved(_)
             | EventKind::Activity(_)
@@ -29,7 +29,8 @@ pub fn reaches_fox_off_home(kind: &crate::companion::behavior::affect::EventKind
             | EventKind::BluetoothConnection(_)
             | EventKind::MusicPlayback(_)
             | EventKind::KeyUp
-            | EventKind::MagneticRelease
+            | EventKind::MagneticRelease { .. }
+            | EventKind::MagneticWithdraw
     )
 }
 
@@ -107,7 +108,10 @@ mod tests {
             assert!(!reaches_fox_off_home(&kind), "{kind:?}");
         }
         for kind in [
-            EventKind::BatteryLevel(10),
+            EventKind::Battery {
+                percent: 10,
+                charging: false,
+            },
             EventKind::ModuleRemoved(ModuleKind::Interaction),
             EventKind::KeyUp,
         ] {

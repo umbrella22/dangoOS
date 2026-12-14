@@ -46,8 +46,8 @@ def application(root):
     require(isinstance(entry, str) and entry.endswith(".etapp")
             and report["files"].get(entry, {}).get("kind") == "file", "application entry missing")
     payload = (root / "payload" / entry).read_bytes()
-    require(36 <= len(payload) <= 256 * 1024 and payload.startswith(b"DGTSAOT\0\x03\0\0\0"),
-            "application entry must be an EmbedTS ABI 3 image")
+    require(36 <= len(payload) <= 256 * 1024 and payload.startswith(b"DGTSAOT\0\x04\0\0\0"),
+            "application entry must be an EmbedTS ABI 4 image")
     require(not any(name.endswith((".lua", ".ts", ".etb", ".s31app")) for name in report["files"]),
             "application payload contains source or a retired format")
     return report

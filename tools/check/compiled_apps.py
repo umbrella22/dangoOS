@@ -22,9 +22,9 @@ def check():
         source = path.parent / manifest["entry"]
         assert source.is_file() and source.suffix == ".ts", source
         image = source.with_suffix(".etapp").read_bytes()
-        assert image.startswith(b"DGTSAOT\0\x03\0\0\0"), source
+        assert image.startswith(b"DGTSAOT\0\x04\0\0\0"), source
     assert not list((ROOT / "apps").rglob("*.lua")), "legacy Lua source in the app tree"
-    print("Factory images use ABI 3. Interpreter and compiler dependencies are absent from the OS workspace.")
+    print("Factory images use ABI 4. Interpreter and compiler dependencies are absent from the OS workspace.")
 
 
 

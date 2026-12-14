@@ -161,7 +161,7 @@ pub struct RigFrame {
     pub body_dx: i16,
     pub body_dy: i16,
     pub hands: [ArticulatedLayer; 2],
-    pub ears: Option<[ArticulatedLayer; 2]>,
+    pub ears: [ArticulatedLayer; 2],
 }
 
 impl RigFrame {
@@ -169,7 +169,7 @@ impl RigFrame {
         h = (h ^ u64::from(self.body.off)).wrapping_mul(0x100_0000_01b3);
         h = (h ^ self.body_dx as u64).wrapping_mul(0x100_0000_01b3);
         h = (h ^ self.body_dy as u64).wrapping_mul(0x100_0000_01b3);
-        for hand in self.hands.iter().chain(self.ears.iter().flatten()) {
+        for hand in self.hands.iter().chain(&self.ears) {
             for v in [
                 hand.img.off as u64,
                 hand.img.len as u64,

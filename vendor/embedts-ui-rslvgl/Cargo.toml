@@ -5,7 +5,7 @@ name = "embedts-ui-rslvgl"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "EmbedTS ABI 3 view adapter for an existing LVGL instance"
+description = "EmbedTS ABI 4 view adapter for an existing LVGL instance"
 
 [features]
 escope = ["dep:escope-lvgl", "dep:escope-protocol"]

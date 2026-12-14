@@ -75,7 +75,7 @@ cargo fw --offline
 python3 tools/device/console.py brain-status
 ```
 
-`cargo fw` 构建 S31 EmbedTS ABI 3 原生应用加载器，支持画布、LVGL 和文本文件操作。
+`cargo fw` 构建 S31 EmbedTS ABI 4 原生应用加载器，支持画布、LVGL 和文本文件操作。
 团子行为由 Rust `companion::runtime::Runtime` 执行。
 传感器、触摸与计时器驱动情绪、个性和转向状态；系统动作由 shell 执行。
 行为随固件更新，不加载或持久化 Lua/TS 大脑。`brain-status` 只读返回

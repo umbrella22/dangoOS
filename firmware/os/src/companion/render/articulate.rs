@@ -2,7 +2,7 @@
 use super::{
     math::{cos, round, sin, PI},
     scene::{ArticulatedLayer, Layer, Layers, RigFrame},
-    skin::{BalanceRig, RigArticulation},
+    skin::BalanceRig,
     Scene,
 };
 use crate::companion::behavior::balance::{BalanceFace, BalanceStage, BalanceVisual};
@@ -10,7 +10,6 @@ use crate::companion::behavior::balance::{BalanceFace, BalanceStage, BalanceVisu
 pub(super) fn pose(
     scene: &mut Scene,
     rig: BalanceRig,
-    art: RigArticulation,
     motion: BalanceVisual,
     t: u32,
     blink: bool,
@@ -71,7 +70,7 @@ pub(super) fn pose(
         }
     });
     let ears = core::array::from_fn(|i| {
-        let original = art.ears[i];
+        let original = rig.ears[i];
         let side = if i == 0 { -1.0 } else { 1.0 };
         // Low amplitude idle drift, with delayed follow-through under effort.
         let fold = match motion.stage {
@@ -98,7 +97,7 @@ pub(super) fn pose(
         BalanceFace::Startled => Some(rig.faces[3]),
         BalanceFace::Dizzy => Some(rig.faces[1]),
         BalanceFace::Weary => Some(rig.faces[2]),
-        _ if blink => Some(art.blink),
+        _ if blink => Some(rig.blink),
         _ => None,
     };
     if let Some(face) = face {
@@ -109,7 +108,7 @@ pub(super) fn pose(
         body_dx,
         body_dy,
         hands,
-        ears: Some(ears),
+        ears,
     });
     sway
 }

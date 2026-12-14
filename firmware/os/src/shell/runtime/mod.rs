@@ -113,7 +113,7 @@ const SENSOR_DRAIN_MAX: u32 = 24;
 /// Keep snapshots current while panel commands or ScreenOff suspend rendering.
 fn drain_standby_sensors(app: &mut MosaicoApp, runtime: &mut Runtime) {
     for _ in 0..SENSOR_DRAIN_MAX {
-        let Ok(event) = SENSOR_EVENTS.try_receive() else {
+        let Some(event) = SENSOR_EVENTS.pop() else {
             break;
         };
         app.hub_mut().snapshot.observe(&event);
@@ -313,6 +313,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
         // Reserve protection outranks OTA/candidate windows and every app.
         // The bootloader's static splash precedes application UI startup.
         if buttons::low_battery_requested() {
+            crate::services::eeg::device::configure(None, false);
             foreground::stop();
             foreground_ui.release();
             if app.screen() != Screen::LowBattery {
@@ -343,13 +344,14 @@ pub async fn ui_task(mut plane: PlaneUi) {
         }
 
         if crate::services::update::boot::device::pauses_ui() {
+            crate::services::eeg::device::configure(None, false);
             crate::services::settings::device::feedback_painted(
                 crate::services::settings::device::preferences().saving_revision,
             );
             crate::services::settings::device::skin_feedback_painted();
             foreground_ui.release();
             while INPUT.try_receive().is_ok() {}
-            while SENSOR_EVENTS.try_receive().is_ok() {}
+            while SENSOR_EVENTS.pop().is_some() {}
             // Installation retains only the native progress view. Foreground apps and the
             // resident behavior remain paused while NOR writes yield.
             if crate::services::update::task::busy() && !port.is_busy() {
@@ -398,7 +400,7 @@ pub async fn ui_task(mut plane: PlaneUi) {
                 // Keep lasting sensor edges and the power reserve responsive.
                 // Motion affects the character after its loading screen exits.
                 for _ in 0..SENSOR_DRAIN_MAX {
-                    let Ok(event) = SENSOR_EVENTS.try_receive() else {
+                    let Some(event) = SENSOR_EVENTS.pop() else {
                         break;
                     };
                     app.hub_mut().snapshot.observe(&event);
@@ -505,6 +507,38 @@ pub async fn ui_task(mut plane: PlaneUi) {
             }
             app.go(Page::App(AppId::Timer));
             ui.mark_dirty();
+        }
+        if !app.management_busy() {
+            if let Some(nav) = crate::services::eeg::device::take_navigation() {
+                use crate::services::eeg::Navigation;
+                match nav {
+                    Navigation::Open(cfg) => {
+                        app.go(Page::App(AppId::EegReplay));
+                        if let Some(cfg) = cfg {
+                            app.eeg_config = cfg;
+                            app.eeg_paused = false;
+                        }
+                    }
+                    Navigation::Close if app.page() == Page::App(AppId::EegReplay) => {
+                        app.go(Page::Launcher)
+                    }
+                    Navigation::Close => {}
+                }
+                ui.mark_dirty();
+            }
+        }
+        if app.page() == Page::App(AppId::EegReplay) {
+            crate::services::eeg::device::configure(Some(app.eeg_config), app.eeg_paused);
+            if let Some(snapshot) = crate::services::eeg::device::snapshot_after(
+                app.eeg.as_ref().map_or(0, |s| s.revision),
+            ) {
+                if let Some(existing) = app.eeg.as_deref_mut() {
+                    *existing = snapshot;
+                } else {
+                    app.eeg = Some(alloc::boxed::Box::new(snapshot));
+                }
+                ui.mark_dirty();
+            }
         }
         match app.page() {
             Page::App(AppId::Timer) => {

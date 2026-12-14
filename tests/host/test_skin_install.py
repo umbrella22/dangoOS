@@ -20,7 +20,7 @@ def digest(data):
 
 
 def fixture(root):
-    binary = b"synthetic skin checked by CRC; decoder validation is exercised by app-pack"
+    binary = (ROOT / "resources/skins/eclipse/fox.bin").read_bytes()[:36]
     metadata = {"schema_version": 1, "id": "eclipse", "name": "月蚀", "version": "test",
                 "canvas": [352, 336], "binary_bytes": len(binary), "binary_crc32": zlib.crc32(binary)}
     files = {"dango-skin/eclipse/fox.bin": binary,
@@ -32,7 +32,7 @@ def fixture(root):
                "sha256": digest(files[f"dango-skin/eclipse/{name}"])} for name in ("fox.bin", "skin.json")}}]
     manifest = {"schema": 2, "project": "dangoOS", "version": "0.3.0", "tag": "v0.3.0",
                 "chip": "esp32s31", "flash_bytes": 16 * 1024 * 1024,
-                "layout": "S31ONE03", "nand_skins": catalog,
+                "layout": "S31ONE03", "nand_skins": catalog, "application": {"abi": 4},
                 "images": {"main": {"file": "dangoOS-v0.3.0-esp32s31-main.bin", "bytes": 11,
                                    "sha256": digest(b"application")},
                            "full": {"file": "dangoOS-v0.3.0-esp32s31-full.bin", "bytes": 16 * 1024 * 1024,

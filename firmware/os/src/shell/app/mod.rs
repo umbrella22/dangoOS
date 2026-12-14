@@ -103,6 +103,9 @@ pub struct MosaicoApp {
     settings_session: crate::shell::pages::settings::model::Session,
     voice: crate::services::voice::Snapshot,
     voice_action: Option<crate::services::voice::Command>,
+    pub eeg: Option<alloc::boxed::Box<crate::services::eeg::Snapshot>>,
+    pub eeg_config: crate::services::eeg::Config,
+    pub eeg_paused: bool,
 }
 
 impl MosaicoApp {
@@ -134,6 +137,9 @@ impl MosaicoApp {
             settings_session: crate::shell::pages::settings::model::Session::default(),
             voice: Default::default(),
             voice_action: None,
+            eeg: None,
+            eeg_config: Default::default(),
+            eeg_paused: false,
         }
     }
 
@@ -225,6 +231,10 @@ impl MosaicoApp {
         }
         if cancel_voice && self.page() == Page::App(AppId::Voice) {
             self.voice_action = Some(crate::services::voice::Command::Cancel);
+        }
+        if self.page() == Page::App(AppId::EegReplay) || page == Page::App(AppId::EegReplay) {
+            self.eeg = None;
+            self.eeg_paused = false;
         }
         let route = self.router.resolve(page, &self.registry);
         self.router.navigate(route);
@@ -419,6 +429,28 @@ impl App for MosaicoApp {
             AppMsg::VoiceCancel => {
                 self.voice_action = Some(crate::services::voice::Command::Cancel);
             }
+            AppMsg::EegSource | AppMsg::EegMode | AppMsg::EegPause
+                if self.page() == Page::App(AppId::EegReplay) =>
+            {
+                use crate::services::eeg::Source;
+                match action {
+                    AppMsg::EegPause => self.eeg_paused = !self.eeg_paused,
+                    AppMsg::EegMode => {
+                        self.eeg_config.mode = self.eeg_config.mode.next();
+                        self.eeg = None;
+                        self.eeg_paused = false;
+                    }
+                    AppMsg::EegSource if cfg!(feature = "eeg-demo") => {
+                        self.eeg_config.source = match self.eeg_config.source {
+                            Source::Nor => Source::Nand,
+                            Source::Nand => Source::Nor,
+                        };
+                        self.eeg = None;
+                        self.eeg_paused = false;
+                    }
+                    _ => {}
+                }
+            }
             AppMsg::CameraCapture => {
                 self.camera_action = Some(crate::services::camera::Command::Capture)
             }
@@ -467,6 +499,11 @@ impl App for MosaicoApp {
                         .or(crate::shell::theme::font::resource_notice()),
                 ),
                 Page::App(AppId::Voice) => pages::voice::view(&self.voice),
+                Page::App(AppId::EegReplay) => pages::eeg::view(
+                    self.eeg.as_deref().unwrap_or(&Default::default()),
+                    self.eeg_config,
+                    self.eeg_paused,
+                ),
                 Page::App(AppId::Settings) => pages::settings::view::view(
                     &self.hub,
                     &self.settings_session,

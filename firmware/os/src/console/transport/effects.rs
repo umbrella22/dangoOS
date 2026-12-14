@@ -10,7 +10,11 @@ pub(super) async fn apply(effects: Vec<Effect>) {
     for effect in effects {
         let passive = matches!(
             effect,
-            Effect::Power(_) | Effect::NandInfo | Effect::NandStatus | Effect::BootStatus
+            Effect::EegStatus { .. }
+                | Effect::Power(_)
+                | Effect::NandInfo
+                | Effect::NandStatus
+                | Effect::BootStatus
         ) || matches!(
             &effect,
             Effect::Audio(crate::services::audio::Command::Status)
@@ -34,6 +38,11 @@ pub(super) async fn apply(effects: Vec<Effect>) {
             #[cfg(feature = "display-metrics")]
             Effect::DisplayTest(command) => {
                 reply(&crate::services::display::diagnostics::execute(command).await).await
+            }
+            Effect::EegStatus { last } => reply(&crate::services::eeg::device::status(last)).await,
+            Effect::EegNavigate(nav) => {
+                crate::services::eeg::device::navigate(nav);
+                reply("@ok eeg navigation queued").await;
             }
             Effect::Voice(command) => {
                 reply(&crate::services::voice::device::execute(command).await).await

@@ -88,6 +88,7 @@ pub async fn run(spawner: Spawner) {
     let services = service_executor::start().await;
     #[cfg(feature = "display-metrics")]
     services.spawn(crate::services::display::diagnostics::tone_task().unwrap());
+    spawner.spawn(crate::services::eeg::device::worker().unwrap());
     resident_budget::init();
     info!("esp-rtos scheduler started (TIMG0 timer, FROM_CPU_INTR0)");
 
@@ -132,6 +133,7 @@ pub async fn run(spawner: Spawner) {
     );
     spawner.spawn(crate::services::radio::device::wifi::task(peripherals.WIFI, network).unwrap());
     spawner.spawn(crate::services::radio::device::classic::task(peripherals.BT).unwrap());
+    services.spawn(boot_runtime::confirm_task().unwrap());
     services.spawn(crate::services::settings::device::task().unwrap());
     services.spawn(crate::services::settings::device::preferences_task().unwrap());
     spawner.spawn(crate::services::update::task::task(network).unwrap());

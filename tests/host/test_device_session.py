@@ -99,6 +99,24 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.run_session("--command", "status"), 1)
         self.assertTrue(FakeSerial.instances[0].closed)
 
+    def test_eeg_upload_waits_for_its_own_file_and_commit_receipts(self):
+        api = session.load_api()
+        recording = ROOT / "resources/eeg/seg9-first20s.eeg"
+        FakeSerial.replies = [
+            b"@ok boot-status ready=1\n@ok eeg-begin\n",
+            b"@ok ready another.eeg\n@ok ready replay.eeg\n",
+            b"@ok file another.eeg\n@ok file replay.eeg\n",
+            b"@ok eeg idle\n@ok eeg-commit\n",
+        ]
+        dev = api.Device("fake", False)
+        self.addCleanup(dev.ser.close)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            api.push_eeg(dev, recording)
+        writes = dev.ser.writes
+        self.assertEqual(b"".join(writes[2:-1]), recording.read_bytes())
+        self.assertEqual(writes[-1], b"@mosaico eeg-commit\n")
+        self.assertIn("@ok eeg-commit", out.getvalue())
+
     def test_real_push_success(self):
         FakeSerial.replies = [b"@ok\n"] * 9
         app = ROOT / "apps/examples/hello"

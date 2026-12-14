@@ -78,17 +78,27 @@ fn view_requests_use_the_host_root_and_release_only_owned_objects() {
             assert!(adapter.request(&update).unwrap().is_empty());
             assert_eq!(CStr::from_ptr(lv::lv_label_get_text(status)), c"刷新 1 次");
             assert_eq!(lv::lv_obj_get_child(mounted, 0), status);
+            #[cfg(feature = "escope")]
+            let before_refresh = {
+                use escope_lvgl::TreeSource;
+                let node = adapter.read_node(1).unwrap();
+                assert_ne!(node.revision, revision);
+                assert_eq!((node.width, node.height), (400, 80));
+                (node.revision, node.x, node.y, node.width, node.height)
+            };
             lv::lv_obj_update_layout(root.as_ptr());
             assert_eq!(lv::lv_obj_get_x(status), 12);
             assert_eq!(lv::lv_obj_get_width(status), 400);
             #[cfg(feature = "escope")]
             {
                 use escope_lvgl::TreeSource;
-                assert_ne!(adapter.revision(), revision);
                 let node = adapter.read_node(1).unwrap();
                 assert_eq!(node.name, "刷新 1 次");
                 assert_eq!(node.kind, "label");
-                assert_eq!(node.width, 400);
+                assert_eq!(
+                    before_refresh,
+                    (node.revision, node.x, node.y, node.width, node.height)
+                );
             }
 
             click(1);

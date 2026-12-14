@@ -1,7 +1,7 @@
 // Procedural Dino Dash. See LICENSE and SOURCE.json.
 import { open, rgb } from "@dango/sdk/display";
 import { at, boolArg, numberArg, Random, setAt } from "@dango/sdk/game";
-import { request } from "@dango/sdk/native";
+import { buttonPressed, getRgbArg, getStringArg, readTouch } from "@dango/sdk/device";
 import { nowMs, print, sleep } from "@dango/sdk/system";
 
 interface Obstacle {
@@ -10,10 +10,6 @@ interface Obstacle {
   height: number;
   stems: number;
   passed: boolean;
-}
-
-interface Touch {
-  presses: number;
 }
 
 function pixel(value: number): number {
@@ -38,12 +34,12 @@ export async function main(): Promise<void> {
     const random = new Random(numberArg("seed", nowMs(), 0));
     const duration = numberArg("run_ms", 0, 0);
     const frameMs = Math.floor(numberArg("frame_ms", 33, 16, 1000));
-    const preset = (await request("app.string_arg", '["preset"]')) as string;
-    const rawColor = (await request("app.string_arg", '["color"]')) as string;
+    const preset = await getStringArg("preset");
+    const rawColor = await getStringArg("color");
     const presetScale = preset === "mini_blue" ? 0.85 : preset === "big_orange" ? 1.25 : 1;
     const presetColor = preset === "mini_blue" ? "blue" : preset === "big_orange" ? "orange" : "gray";
     const fallback = bodyColor(rawColor === "" ? presetColor : rawColor);
-    const body = rgb((await request("app.rgb_arg", JSON.stringify(["body_color", fallback]))) as number);
+    const body = rgb(await getRgbArg("body_color", fallback));
     const scale = numberArg("scale", presetScale, 0.7, 1.6);
     const fontSize = Math.floor(numberArg("font_size", 24, 12, 40));
     const dinoWidth = 42 * scale;
@@ -58,7 +54,7 @@ export async function main(): Promise<void> {
     const spawnMin = Math.floor(numberArg("spawn_min", 175, 100, 500));
     const spawnMax = Math.floor(numberArg("spawn_max", 300, spawnMin, 800));
     const pin = Math.floor(numberArg("button_gpio", numberArg("key_gpio", -1, -1, 63), -1, 63));
-    const mode = (await request("app.string_arg", '["input_mode"]')) as string;
+    const mode = await getStringArg("input_mode");
     const touchEnabled = boolArg("enable_touch", mode !== "button");
     const buttonEnabled = pin >= 0 && boolArg("enable_button", true);
     const ink = rgb(0x243540);
@@ -145,8 +141,8 @@ export async function main(): Promise<void> {
       const tick = nowMs();
       const frames = Math.min(2, Math.max(0.1, (tick - last) / frameMs));
       last = tick;
-      const touch = (await request("input.touch", "[]")) as Touch;
-      const button = buttonEnabled ? (await request("hardware.button", JSON.stringify([pin]))) as boolean : false;
+      const touch = await readTouch(0);
+      const button = buttonEnabled ? await buttonPressed(pin) : false;
       const jumpPressed = (touchEnabled && touch.presses !== presses) || (button && !held);
       presses = touch.presses;
       held = button;

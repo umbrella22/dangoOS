@@ -400,6 +400,15 @@ async fn run_plane(
                 }
             }
         }
+        if let Frame::Screen(screen) = &job.canvas {
+            if let Some(stamp) = screen.eeg {
+                crate::services::eeg::device::painted(
+                    stamp,
+                    completed,
+                    crate::platform::runtime::time::now_us(),
+                );
+            }
+        }
         #[cfg(feature = "embedscope")]
         if completed {
             // Copy while the original leases still protect every source, then

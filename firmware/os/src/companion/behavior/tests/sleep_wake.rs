@@ -46,7 +46,10 @@ fn battery(at_ms: u64, percent: u8) -> SensorEvent {
     SensorEvent {
         at_ms,
         source: EventSource::Battery,
-        kind: EventKind::BatteryLevel(percent),
+        kind: EventKind::Battery {
+            percent,
+            charging: false,
+        },
     }
 }
 
@@ -178,4 +181,26 @@ fn removing_the_board_still_lets_her_fall_asleep() {
     engine.on_event(light(100, 5));
     engine.tick(100);
     assert_eq!(engine.tick(60_100).state.expression, Expression::Sleep);
+}
+
+#[test]
+fn charging_is_a_brief_idle_edge_not_a_periodic_reaction() {
+    let mut engine = AffectEngine::new(0);
+    let battery = |at_ms, percent, charging| SensorEvent {
+        at_ms,
+        source: EventSource::Battery,
+        kind: EventKind::Battery { percent, charging },
+    };
+    engine.on_event(battery(100, 80, true));
+    assert_eq!(engine.tick(100).state.expression, Expression::Charging);
+    assert_eq!(engine.tick(2100).state.expression, Expression::Idle);
+    engine.on_event(battery(5100, 81, true));
+    assert_eq!(engine.tick(5100).state.expression, Expression::Idle);
+    engine.on_event(battery(5200, 81, false));
+    engine.on_event(battery(5300, 81, true));
+    assert_eq!(engine.tick(5300).state.expression, Expression::Charging);
+    engine.on_event(battery(5400, 81, false));
+    assert_eq!(engine.tick(5400).state.expression, Expression::Idle);
+    engine.on_event(battery(5500, 3, true));
+    assert_eq!(engine.tick(5500).state.expression, Expression::Dying);
 }

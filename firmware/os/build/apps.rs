@@ -42,8 +42,8 @@ pub fn generate() {
         let encoded =
             fs::read(&image).unwrap_or_else(|error| panic!("{}: {error}", image.display()));
         assert!(
-            encoded.starts_with(b"DGTSAOT\0\x03\0\0\0"),
-            "{app} requires an ABI 3 image"
+            encoded.starts_with(b"DGTSAOT\0\x04\0\0\0"),
+            "{app} requires an ABI 4 image"
         );
         manifest["entry"] = Value::String(entry);
         let metadata = out.join(format!("{id}-launcher.json"));

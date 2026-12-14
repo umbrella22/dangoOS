@@ -1,5 +1,7 @@
 //! Export README screenshots from the production native UI.
 //! Run from the repository root: cargo run -p os --example screenshots -- OUT
+mod support;
+
 use rs_lvgl::{sys, Display};
 use rs_lvgl_ui::{App, Ui};
 use std::{cell::RefCell, fs as host_fs, io::Write, path::Path, ptr, rc::Rc, time::Duration};
@@ -42,7 +44,7 @@ fn skin_choices(root: &Path) -> Vec<os::companion::skins::Choice> {
     .0;
     let mut vfs = fs::Vfs::new();
     vfs.mount("data", volume);
-    for id in ["default", "eclipse", "normal", "black-blue"] {
+    for id in support::skin_ids(&root.join("resources/skins")) {
         let directory = format!("/data/skins/{id}");
         vfs.create_dir_all(&directory).unwrap();
         let metadata =
@@ -51,6 +53,36 @@ fn skin_choices(root: &Path) -> Vec<os::companion::skins::Choice> {
             .unwrap();
     }
     os::companion::skins::choices(&mut vfs).unwrap()
+}
+
+#[cfg(feature = "eeg-demo")]
+fn eeg_snapshot() -> os::services::eeg::Snapshot {
+    use eeg_dsp::{
+        ads1299,
+        page::Pages,
+        recording::{Header, HEADER_BYTES},
+    };
+    use os::services::eeg::{Snapshot, DEMO, POINTS};
+    let header = Header::parse(DEMO[..HEADER_BYTES].try_into().unwrap()).unwrap();
+    let mut pages = Pages::new(header.frames);
+    let mut view = Snapshot {
+        total: header.frames,
+        segment: header.segment.id,
+        ..Default::default()
+    };
+    for frame in DEMO[HEADER_BYTES..].chunks_exact(ads1299::FRAME_BYTES) {
+        pages.push(ads1299::decode(frame).unwrap().eeg_uv());
+        while let Some(page) = pages.take_ready() {
+            let out = page.analyse().unwrap();
+            for window in out.windows {
+                view.append(window, out.required_frames);
+                if view.used == POINTS && view.lit {
+                    return view;
+                }
+            }
+        }
+    }
+    view
 }
 
 fn main() {
@@ -90,7 +122,8 @@ fn main() {
     app.set_registry(Registry::factory(&mut IconCache::new()));
     let mut ui = Ui::new(&display, theme()).unwrap();
     ui.mount(&app).unwrap();
-    for id in ["placeholder", "default", "eclipse", "normal", "black-blue"] {
+    let choices = skin_choices(&root);
+    for id in std::iter::once("placeholder").chain(choices.iter().map(|c| c.id.as_str())) {
         control.set_skin(if id == "placeholder" {
             Skin::builtin()
         } else {
@@ -163,9 +196,17 @@ fn main() {
     ui.mark_dirty();
     run(&mut ui, &mut app, 200);
     capture(out, "launcher", &pixels);
+    #[cfg(feature = "eeg-demo")]
+    {
+        app.update(AppMsg::Open(AppId::EegReplay));
+        app.eeg = Some(Box::new(eeg_snapshot()));
+        ui.mark_dirty();
+        run(&mut ui, &mut app, 200);
+        capture(out, "eeg-replay", &pixels);
+    }
     app.go(Page::App(AppId::Settings));
     app.settings_session_mut().info.storage_ready = true;
-    app.settings_session_mut().skins = skin_choices(&root);
+    app.settings_session_mut().skins = choices;
     app.settings_session_mut().selected_skin = "black-blue".into();
     ui.mark_dirty();
     run(&mut ui, &mut app, 200);

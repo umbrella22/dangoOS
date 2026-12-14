@@ -24,8 +24,7 @@ pub use crate::companion::runtime::Runtime;
 /// Expressions the behavior engines can ask for, including business state.
 ///
 /// `Tired` and `Dying` are battery baselines: they replace the resting face,
-/// not a reaction. The fox has two more poses of its own (see
-/// [`crate::companion::render::FoxPose`]).
+/// not a reaction. `Charging` briefly replaces Idle on a rising charge edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Expression {
     Idle,
@@ -55,10 +54,12 @@ pub enum Expression {
     BluetoothDisconnected,
     BluetoothConnected,
     MusicPlaying,
+    Annoyed,
+    Charging,
 }
 
 impl Expression {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::Idle,
         Self::Sleep,
         Self::Curious,
@@ -82,6 +83,8 @@ impl Expression {
         Self::BluetoothDisconnected,
         Self::BluetoothConnected,
         Self::MusicPlaying,
+        Self::Annoyed,
+        Self::Charging,
     ];
 }
 

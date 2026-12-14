@@ -144,7 +144,7 @@ impl JfifWrite for ChunkWriter<'_> {
 
 // The four Huffman tables are large. Pass the encoder between these two calls
 // on the heap so constructing the tables and writing NAND use separate frames
-// on the 16 KiB services stack.
+// on the services thread stack.
 #[inline(never)]
 fn camera_encoder<W: JfifWrite>(sink: W, quality: u8) -> Box<Encoder<W>> {
     Box::new(Encoder::new(sink, quality))

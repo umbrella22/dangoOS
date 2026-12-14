@@ -43,4 +43,4 @@ mod detection;
 mod math;
 
 pub use bmi270::{Bmi270, ImuSample, FIFO_MAX_FRAMES};
-pub use bmm150::{Bmm150, MagSample};
+pub use bmm150::Bmm150;

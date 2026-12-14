@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "gemini",
+  "name": "Gemini 团子",
+  "version": "2026-12-14-gemini-v4-iris.2",
+  "canvas": [
+    352,
+    336
+  ],
+  "binary_bytes": 599819,
+  "binary_crc32": 3586004840
+}

@@ -5,7 +5,7 @@
 //!   ├─ every tick:    BMI270 FIFO drain (1-16 frames) -> Accel/Gyro events
 //!   ├─ every 2 ticks: BMM150 data-ready read         -> magnetic edges
 //!   ├─ every 2 ticks: Interaction LDR/PIR/KEY_L/KEY_R -> light/presence/key edges
-//!   ├─ every 5 s:     BQ27220 state of charge        -> BatteryLevel event
+//!   ├─ every 5 s:     BQ27220 state of charge        -> Battery event
 //!   └─ every 250 ms:  left/right slot EEPROM probe   -> module insert/remove
 //! ```
 //!
@@ -29,7 +29,6 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::companion::behavior::mood_light::Side;
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Ticker};
 use log::{info, warn};
 use {
@@ -47,14 +46,12 @@ use crate::services::feedback::lights;
 use {
     crate::platform::drivers::imu, crate::platform::drivers::imu::Bmi270,
     crate::platform::drivers::imu::Bmm150, crate::platform::drivers::imu::ImuSample,
-    crate::platform::drivers::imu::MagSample,
 };
 use {
     crate::platform::drivers::subboard, crate::platform::drivers::subboard::Slot,
     crate::platform::drivers::subboard::Subboard,
 };
 
-/// `SensorEvent` queue depth (RFC 0005 section 3.5).
 /// Coherent hardware snapshot, copied by the app task. Never exposes a bus.
 static HARDWARE_SNAPSHOT: critical_section::Mutex<
     core::cell::RefCell<Option<crate::services::input::snapshot::HardwareSnapshot>>,
@@ -66,11 +63,8 @@ fn store_hardware_snapshot(snapshot: crate::services::input::snapshot::HardwareS
     critical_section::with(|cs| *HARDWARE_SNAPSHOT.borrow_ref_mut(cs) = Some(snapshot));
 }
 
-pub const SENSOR_QUEUE_CAPACITY: usize = 64;
-
-/// `sensor_task` -> UI/affect consumer.
-pub static SENSOR_EVENTS: Channel<CriticalSectionRawMutex, SensorEvent, SENSOR_QUEUE_CAPACITY> =
-    Channel::new();
+pub(crate) use super::queue::CAPACITY as SENSOR_QUEUE_CAPACITY;
+pub(crate) static SENSOR_EVENTS: super::queue::Queue = super::queue::Queue::new();
 
 /// Non-edge events discarded because the queue was full. Never reset.
 pub static SENSOR_DROPS: AtomicU32 = AtomicU32::new(0);
@@ -149,7 +143,7 @@ pub async fn sensor_task(mut subboard: Subboard) {
 
     // A module carries its own magnets; re-learn the baseline once it sits.
     let mut mag_recalibrate_at: Option<u64> = None;
-    let mut last_mag = [None::<MagSample>; 2];
+    let mut primary_valid = false;
     let mut ticker = Ticker::every(Duration::from_millis(TICK_MS));
     let mut tick: u32 = 0;
 
@@ -193,6 +187,7 @@ pub async fn sensor_task(mut subboard: Subboard) {
                         let age = (count - 1 - index) as u64 * IMU_SAMPLE_MS;
                         let at = now.saturating_sub(age).max(last_imu_at);
                         last_imu_at = at;
+                        crate::apps::ts::motion::publish(at, sample.accel_mg, sample.gyro_dps);
                         if let Some(raw) = sample.accel_raw {
                             hardware.accel = raw.map(i32::from);
                             hardware.valid |= 1;
@@ -235,6 +230,7 @@ pub async fn sensor_task(mut subboard: Subboard) {
 
         // ---- BMM150: 25 Hz poll, one event only on a classified edge ----
         if tick % SLOW_DIVIDER == 1 {
+            let before = classifiers[0].state().max(classifiers[1].state());
             for (index, device) in mags.iter_mut().enumerate() {
                 let Some(device) = device else {
                     continue;
@@ -242,37 +238,23 @@ pub async fn sensor_task(mut subboard: Subboard) {
                 match device.read().await {
                     Ok(Some(sample)) => {
                         let at = now_ms();
-                        last_mag[index] = Some(sample);
+                        if index == 0 {
+                            primary_valid = true;
+                        }
                         let reading = MagReading {
                             x_ut: sample.x_ut,
                             y_ut: sample.y_ut,
                             magnitude_ut: sample.magnitude_ut,
                         };
                         let event = classifiers[index].update(&reading, at);
-                        if index == 0 || last_mag[0].is_none() {
-                            crate::services::input::snapshot::record_magnetic(
+                        if index == 0 || !primary_valid {
+                            super::snapshot::record_magnetic(
                                 &mut hardware,
                                 [sample.x_ut, sample.y_ut, sample.z_ut],
                                 sample.status,
-                                event,
                             );
                         }
                         match event {
-                            Some(MagneticEvent::Approach { .. }) => publish(SensorEvent {
-                                at_ms: at,
-                                source: EventSource::Bmm150,
-                                kind: EventKind::MagneticApproach,
-                            }),
-                            Some(MagneticEvent::Contact) => publish(SensorEvent {
-                                at_ms: at,
-                                source: EventSource::Bmm150,
-                                kind: EventKind::MagneticContact,
-                            }),
-                            Some(MagneticEvent::Release) => publish(SensorEvent {
-                                at_ms: at,
-                                source: EventSource::Bmm150,
-                                kind: EventKind::MagneticRelease,
-                            }),
                             Some(MagneticEvent::Orbit { .. }) => publish(SensorEvent {
                                 at_ms: at,
                                 source: EventSource::Bmm150,
@@ -283,16 +265,28 @@ pub async fn sensor_task(mut subboard: Subboard) {
                                 source: EventSource::Bmm150,
                                 kind: EventKind::MagneticEdge { confidence },
                             }),
-                            None => {}
+                            _ => {}
                         }
                     }
                     Ok(None) => {}
                     Err(_) => {
-                        if index == 0 || last_mag[0].is_none() {
+                        if index == 0 {
+                            primary_valid = false;
+                        }
+                        if !primary_valid {
                             crate::services::input::snapshot::invalidate_magnetic(&mut hardware);
                         }
                     }
                 }
+            }
+            let after = classifiers[0].state().max(classifiers[1].state());
+            hardware.magnet_state = after as u32;
+            if let Some(kind) = super::snapshot::magnetic_transition(before, after) {
+                publish(SensorEvent {
+                    at_ms: now_ms(),
+                    source: EventSource::Bmm150,
+                    kind,
+                });
             }
         }
 
@@ -365,7 +359,10 @@ pub async fn sensor_task(mut subboard: Subboard) {
                         publish(SensorEvent {
                             at_ms: now_ms(),
                             source: EventSource::Battery,
-                            kind: EventKind::BatteryLevel(sample.percent),
+                            kind: EventKind::Battery {
+                                percent: sample.percent,
+                                charging: sample.average_current_ma > 0,
+                            },
                         });
                         hardware.voltage_mv = sample.voltage_mv as u32;
                         hardware.current_ma = sample.average_current_ma as i32;
@@ -430,81 +427,26 @@ pub async fn sensor_task(mut subboard: Subboard) {
                 classifier.recalibrate();
             }
             hardware.magnet_state = 0;
+            publish(SensorEvent {
+                at_ms: now,
+                source: EventSource::Bmm150,
+                kind: EventKind::MagneticWithdraw,
+            });
         }
         store_hardware_snapshot(hardware);
     }
 }
 
-/// Publish one event without blocking the sensor loop.
-///
-/// On a full queue the oldest non-edge event is evicted. Edge events are
-/// rotated to the back of the FIFO while searching for a non-edge event, so no
-/// edge is ever evicted. If all 64 entries are edge events, an incoming
-/// non-edge event is dropped; an incoming edge event is counted in
-/// [`SENSOR_EDGE_DROPS`] and logged. The rotation is synchronous, so no other
-/// executor task observes an intermediate queue state.
+/// Mutate the queue under one cross-core critical section; log outside it.
 pub(crate) fn publish(event: SensorEvent) {
-    if SENSOR_EVENTS.try_send(event).is_ok() {
-        return;
-    }
-
-    let mut evicted = false;
-    for _ in 0..SENSOR_QUEUE_CAPACITY {
-        let Ok(front) = SENSOR_EVENTS.try_receive() else {
-            break;
-        };
-        if !is_edge(front.kind) {
-            SENSOR_DROPS.fetch_add(1, Ordering::Relaxed);
-            evicted = true;
-            break;
-        }
-        // Preserve this edge at the back of the queue while we keep looking.
-        if SENSOR_EVENTS.try_send(front).is_err() {
-            // Unreachable: receiving `front` freed one slot. Count instead of
-            // losing an edge silently if the channel contract ever changes.
+    if let Some(dropped) = SENSOR_EVENTS.push(event) {
+        if super::queue::is_edge(dropped.kind) {
             SENSOR_EDGE_DROPS.fetch_add(1, Ordering::Relaxed);
-            warn!("sensor queue: failed to preserve an edge event");
-            return;
-        }
-    }
-
-    if !evicted {
-        if is_edge(event.kind) {
-            // Every one of the 64 entries is an edge. Keep them all and
-            // account for the new event explicitly.
-            SENSOR_EDGE_DROPS.fetch_add(1, Ordering::Relaxed);
-            warn!("sensor queue: all {SENSOR_QUEUE_CAPACITY} entries are edge events; new edge dropped");
+            warn!("sensor queue: all entries are edge events; new edge dropped");
         } else {
             SENSOR_DROPS.fetch_add(1, Ordering::Relaxed);
         }
-        return;
     }
-
-    if SENSOR_EVENTS.try_send(event).is_err() {
-        SENSOR_DROPS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// Edge events must not be evicted by the overflow policy.
-fn is_edge(kind: EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::TouchPet
-            | EventKind::TouchPoke
-            | EventKind::Presence(_)
-            | EventKind::KeyDown
-            | EventKind::KeyUp
-            | EventKind::ButtonShort
-            | EventKind::ButtonLong
-            | EventKind::ButtonDouble
-            | EventKind::MagneticApproach
-            | EventKind::MagneticContact
-            | EventKind::MagneticRelease
-            | EventKind::MagneticOrbit
-            | EventKind::MagneticEdge { .. }
-            | EventKind::ModuleInserted(_)
-            | EventKind::ModuleRemoved(_)
-    )
 }
 
 fn now_ms() -> u64 {

@@ -142,6 +142,8 @@ pub fn set_pointer(x: i32, y: i32, pressed: bool) {
 
 /// Read access to one shadow slot for the lifetime of a plane job.
 pub struct ScreenLease {
+    #[cfg(target_os = "none")]
+    pub(crate) eeg: Option<crate::services::eeg::Stamp>,
     base: *const u8,
     busy: &'static AtomicBool,
     #[cfg(all(feature = "display-metrics", target_os = "none"))]
@@ -157,6 +159,8 @@ unsafe impl Send for ScreenLease {}
 impl ScreenLease {
     fn new(base: *const u8, busy: &'static AtomicBool) -> Self {
         Self {
+            #[cfg(target_os = "none")]
+            eeg: None,
             base,
             busy,
             #[cfg(all(feature = "display-metrics", target_os = "none"))]

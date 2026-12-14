@@ -4,7 +4,6 @@
 //! The timing per expression follows `design/fox-dango/tools/fox_anim.py`,
 //! which renders the same animation on the host for review.
 
-use super::scene::{ArticulatedLayer, RigFrame};
 use crate::companion::behavior::balance::BalanceVisual;
 use crate::companion::render::skin::Skin;
 use alloc::rc::Rc;
@@ -125,6 +124,7 @@ impl FoxAnimator {
         if !Skin::same_resources(&self.skin, &skin) {
             self.skin = skin;
             self.prev = None;
+            self.extra_until = 0;
             self.schedule();
         }
     }
@@ -197,10 +197,7 @@ impl FoxAnimator {
             && matches!(shown, FoxPose::Idle | FoxPose::Confused)
             && (input.balance.rotation_reaction
                 || (self.pose == FoxPose::Idle && self.prev == Some(FoxPose::Confused)))
-            && self
-                .skin
-                .balance_rig()
-                .is_some_and(|rig| rig.articulation.is_some());
+            && self.skin.balance_rig().is_some();
         if rotation_transition && shown == FoxPose::Confused {
             shown = FoxPose::Idle;
         }
@@ -234,7 +231,7 @@ impl FoxAnimator {
 
         match shown {
             FoxPose::Idle => {
-                if t < self.extra_until && !self.blinking() {
+                if t < self.extra_until && !self.blinking() && input.look_x.abs() <= 3.0 {
                     match self.extra_kind {
                         0 => s.under.extend(pose.gaze_left),
                         1 => s.under.extend(pose.gaze_right),
@@ -243,13 +240,6 @@ impl FoxAnimator {
                                 s.under.extend(pose.ear);
                             }
                         }
-                    }
-                } else if !self.blinking() {
-                    // Follow the finger with the gaze patches.
-                    if input.look_x < -3.0 {
-                        s.under.extend(pose.gaze_left);
-                    } else if input.look_x > 3.0 {
-                        s.under.extend(pose.gaze_right);
                     }
                 }
             }
@@ -492,50 +482,16 @@ impl FoxAnimator {
                 || (shown == FoxPose::Confused && balance_reaction && balance.rotation_reaction))
         {
             if let Some(rig) = self.skin.balance_rig() {
-                if let Some(art) = rig.articulation {
-                    balance_sway =
-                        super::articulate::pose(&mut s, rig, art, balance, t, self.blinking());
-                } else if balance.active {
-                    use crate::companion::behavior::balance::BalanceStage;
-                    let face = match balance.stage {
-                        BalanceStage::Struggling => Some(0),
-                        BalanceStage::Falling => Some(1),
-                        BalanceStage::Landing => Some(2),
-                        BalanceStage::Recovering => Some(3),
-                        _ => None,
-                    };
-                    if let Some(face) = face {
-                        // Effort has its own eyes and mouth; an idle blink must
-                        // not repaint the neutral face over the reaction.
-                        s.under = super::scene::Layers::new();
-                        s.under.push(Layer::at(&rig.faces[face]));
-                    }
-                    s.rig = Some(RigFrame {
-                        body: rig.body,
-                        body_dx: 0,
-                        body_dy: round(balance.drag * 35.0) as i16,
-                        hands: core::array::from_fn(|i| {
-                            let side = if i == 0 { -1.0 } else { 1.0 };
-                            let loose_angle = side * balance.reach * 38.0 + balance.step * 13.0;
-                            let held_angle = side * 8.0 + balance.step * 3.0;
-                            let loose_y = balance.drag * 35.0 - balance.reach * 3.0
-                                + side * balance.step * 4.0;
-                            let held_y = -35.0 + side * balance.step * 1.5;
-                            let loose_scale = 1.0 + balance.reach * 0.4;
-                            let held_scale = 1.12 + balance.drag * 0.18;
-                            ArticulatedLayer {
-                                img: rig.hands[i].img,
-                                pivot: rig.hands[i].pivot,
-                                angle_deg: loose_angle + (held_angle - loose_angle) * balance.grip,
-                                scale_x: 1.0 - balance.reach * 0.28,
-                                scale_y: loose_scale + (held_scale - loose_scale) * balance.grip,
-                                dx: round(side * balance.reach * 8.0) as i16,
-                                dy: round(loose_y + (held_y - loose_y) * balance.grip) as i16,
-                            }
-                        }),
-                        ears: None,
-                    });
-                }
+                balance_sway = super::articulate::pose(&mut s, rig, balance, t, self.blinking());
+            }
+        }
+        // Articulation replaces the ordinary pose layers. Follow a finger on
+        // either body, but never paint open eyes over a blink or a reaction.
+        if shown == FoxPose::Idle && s.under.is_empty() && !self.blinking() {
+            if input.look_x < -3.0 {
+                s.under.extend(pose.gaze_left);
+            } else if input.look_x > 3.0 {
+                s.under.extend(pose.gaze_right);
             }
         }
         s.warp = Warp {
@@ -547,5 +503,86 @@ impl FoxAnimator {
             fit: balance.scale,
         };
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::companion::{
+        behavior::balance::BalanceFace,
+        render::{FoxRenderer, PIXELS},
+    };
+    use alloc::{vec, vec::Vec};
+
+    fn gemini() -> Rc<Skin> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/skins/gemini/fox.bin");
+        Skin::parse(std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn pixels(mut scene: Scene) -> Vec<u16> {
+        scene.warp = Warp::IDENTITY;
+        let mut frame = vec![0; PIXELS];
+        FoxRenderer::new().render(&scene, &mut frame);
+        frame
+    }
+
+    #[test]
+    fn gemini_tracks_touch_without_overpainting_a_blink_or_a_rotation_face() {
+        let mut a = FoxAnimator::with_skin(FoxPose::Idle, gemini());
+        let mut input = FoxInput::REST;
+        for active in [false, true] {
+            input.balance.active = active;
+            a.next_blink = a.t + 100;
+            let still = pixels(a.scene(input));
+            let left = pixels(a.scene(FoxInput {
+                look_x: -8.0,
+                ..input
+            }));
+            let right = pixels(a.scene(FoxInput {
+                look_x: 8.0,
+                ..input
+            }));
+            assert!(left != still && right != still && left != right);
+            a.next_blink = a.t;
+            let shut = pixels(a.scene(input));
+            assert!(shut != still);
+            assert!(
+                shut == pixels(a.scene(FoxInput {
+                    look_x: 8.0,
+                    ..input
+                }))
+            );
+            // The original cat mouth begins below the eyes at row 298.
+            for frame in [&left, &right, &shut] {
+                assert!(frame[298 * W..] == still[298 * W..]);
+            }
+        }
+        input.balance.face = BalanceFace::Startled;
+        let startled = pixels(a.scene(input));
+        a.next_blink = a.t + 100;
+        assert!(
+            startled
+                == pixels(a.scene(FoxInput {
+                    look_x: -8.0,
+                    ..input
+                }))
+        );
+    }
+
+    #[test]
+    fn gemini_has_three_speaking_shapes_and_four_spiral_phases() {
+        let skin = gemini();
+        for (pose, step, count) in [(FoxPose::Speaking, 120, 3), (FoxPose::Confused, 100, 4)] {
+            let mut a = FoxAnimator::with_skin(pose, Rc::clone(&skin));
+            let mut frames = Vec::new();
+            for phase in 0..count {
+                a.t = phase * step;
+                let frame = pixels(a.scene(FoxInput::REST));
+                assert!(!frames.contains(&frame), "duplicate {pose:?} phase {phase}");
+                frames.push(frame);
+            }
+        }
     }
 }

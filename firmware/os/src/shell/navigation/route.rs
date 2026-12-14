@@ -10,6 +10,7 @@ pub enum Route {
     Launcher,
     Settings(SettingsPage),
     Sensors,
+    EegReplay,
     Timer,
     Camera,
     Voice,
@@ -23,6 +24,7 @@ impl Route {
             Self::Launcher => Page::Launcher,
             Self::Settings(_) => Page::App(AppId::Settings),
             Self::Sensors => Page::App(AppId::Sensors),
+            Self::EegReplay => Page::App(AppId::EegReplay),
             Self::Timer => Page::App(AppId::Timer),
             Self::Camera => Page::App(AppId::Camera),
             Self::Voice => Page::App(AppId::Voice),
@@ -56,6 +58,7 @@ impl Route {
 pub enum AppId {
     Settings,
     Sensors,
+    EegReplay,
     Timer,
     Camera,
     Voice,
@@ -64,7 +67,13 @@ pub enum AppId {
 
 impl AppId {
     /// Launcher entries; the voice page is opened by the dedicated AI key.
-    pub const NATIVE: [AppId; 4] = [AppId::Settings, AppId::Sensors, AppId::Timer, AppId::Camera];
+    pub const NATIVE: [AppId; 5] = [
+        AppId::Settings,
+        AppId::Sensors,
+        AppId::Timer,
+        AppId::Camera,
+        AppId::EegReplay,
+    ];
 
     /// Name of a native app under its icon and in the page title.
     pub const fn title(self) -> &'static str {
@@ -73,6 +82,7 @@ impl AppId {
             AppId::Sensors => "传感器",
             AppId::Timer => "计时器",
             AppId::Camera => "相机",
+            AppId::EegReplay => "EEG",
             AppId::Voice => "语音",
             AppId::External(_) => "EmbedTS",
         }
@@ -85,6 +95,7 @@ impl AppId {
             AppId::Sensors => "app-sensors",
             AppId::Timer => "app-timer",
             AppId::Camera => "app-camera",
+            AppId::EegReplay => "app-eeg",
             AppId::Voice => "app-voice",
             AppId::External(_) => "app-external",
         }

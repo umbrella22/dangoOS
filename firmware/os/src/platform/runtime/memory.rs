@@ -60,6 +60,11 @@ impl PixelMemory {
     pub fn as_ptr(&self) -> *mut u8 {
         self.ptr.as_ptr()
     }
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        // Both constructors initialize the entire allocation. The slice cannot
+        // outlive its owner; callers of as_ptr must respect this shared borrow.
+        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.len()) }
+    }
     pub fn len(&self) -> usize {
         self.layout.size()
     }

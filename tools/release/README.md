@@ -1,6 +1,6 @@
 # dangoOS 构建与安装制品
 
-`S31ONE03` 使用独立 Recovery 与一个 12 MiB 主应用分区。主系统下载更新至 NAND，关闭并校验文件后写入 `Staged` 启动记录；Recovery 完整预检暂存文件，再替换主应用、完整读回并提交 `Trial`。试启动持续健康 30 秒后，主系统提交 `Ready`。安装中断、试启动失败或人工救援请求进入 Recovery。
+`S31ONE03` 使用独立 Recovery 与一个 12 MiB 主应用分区。主系统下载更新至 NAND，关闭并校验文件后写入 `Staged` 启动记录；Recovery 完整预检暂存文件，再替换主应用、完整读回并提交 `Trial`。试启动持续健康 30 秒后，服务任务在重新检查 UI 心跳后提交 `Ready`。失败从 1 秒起指数退避，最多 60 秒；已经是 `Ready` 时不重复擦写。安装中断、试启动失败或人工救援请求进入 Recovery。
 
 | 组件 | 来源与验证 |
 | --- | --- |
@@ -29,7 +29,7 @@ python3 tools/release/package.py verify target/release-candidate --allow-dirty
 
 发布制品要求干净源码，省略 `--allow-dirty`。`package.py` 要求与当前引导源码相符的构建回执，导出并校验主应用和 Recovery，构建 system、应用包和字体包，再生成两个 ZIP、manifest、安装说明及 `SHA256SUMS`。打包器独立重建每个 NOR 区域并逐字节检查全量镜像，检查 ZIP 清单、资源格式和所有哈希。
 
-CI 构建一份 ABI 3 主镜像。发布同时写入 `images.main` 和 `images.embedts`，两个主镜像文件逐字节相同。后者兼容 v0.8.0 的 EmbedTS OTA 客户端。打包器比较主镜像、system 卷文件清单和独立应用包中的内置应用。
+CI 构建一份 ABI 4 主镜像和一份 full 镜像。清单只含 `images.main` 和 `images.full`，`application.abi` 必须匹配主镜像。旧 OTA 客户端不再支持，跨代用配套 full ZIP。打包器比较主镜像、system 卷文件清单和独立应用包中的内置应用。
 
 `manifest.json` schema 2 记录源码提交、dirty 状态、S31ONE03、各区域偏移、引导构建来源、应用描述符、资源与链接预算。镜像 SHA256 证明传输完整性；当前制品没有发布者数字签名。`hardware_validation` 单独记录设备验收，构建成功不能替代设备启动、安装中断和数据保留证据。
 

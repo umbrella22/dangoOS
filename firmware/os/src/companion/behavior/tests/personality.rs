@@ -89,11 +89,7 @@ fn the_tap_ladder_escalates_one_two_three() {
         Some(PersonaReaction::Annoyed),
         "three taps are annoyance, not anger"
     );
-    assert_ne!(
-        output.expression,
-        Some(Expression::Angry),
-        "three taps must never show the angry face"
-    );
+    assert_eq!(output.expression, Some(Expression::Annoyed));
 }
 
 #[test]
@@ -332,7 +328,10 @@ fn battery(at_ms: u64, percent: u8) -> SensorEvent {
     SensorEvent {
         at_ms,
         source: EventSource::Battery,
-        kind: EventKind::BatteryLevel(percent),
+        kind: EventKind::Battery {
+            percent,
+            charging: false,
+        },
     }
 }
 

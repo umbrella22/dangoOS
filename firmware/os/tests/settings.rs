@@ -280,6 +280,10 @@ fn categories_controls_and_wifi_password_use_native_events() {
             id: "black-blue".into(),
             name: "智谱团子".into(),
         },
+        os::companion::skins::Choice {
+            id: "gemini".into(),
+            name: "Gemini 团子".into(),
+        },
     ];
     app.settings_session_mut().selected_skin = "eclipse".into();
     ui.mark_dirty();
@@ -304,6 +308,7 @@ fn categories_controls_and_wifi_password_use_native_events() {
             "玄灵 · 月蚀",
             "玄灵 · 常态",
             "智谱团子",
+            "Gemini 团子",
         ] {
             assert!(
                 label(sys::lv_screen_active(), name).is_some(),
@@ -349,6 +354,14 @@ fn categories_controls_and_wifi_password_use_native_events() {
     tap(&mut ui, &mut app, 240, 312);
     assert!(app.take_settings_action().is_none());
     app.settings_session_mut().info.busy = false;
+    app.settings_session_mut().loading_skin = None;
+    ui.mark_dirty();
+    run(&mut ui, &mut app, 100);
+    tap_label(&mut ui, &mut app, "Gemini 团子");
+    assert_eq!(
+        app.take_settings_action(),
+        Some(Action::SelectSkin("gemini".into()))
+    );
     app.settings_session_mut().loading_skin = None;
     app.update(AppMsg::SettingsBack);
     ui.mark_dirty();

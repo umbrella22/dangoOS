@@ -21,13 +21,22 @@ pub enum SlotState {
     Module(ModuleKind),
 }
 
-/// The magnet as the classifier last reported it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MagnetState {
-    #[default]
-    Away,
-    Near,
-    Contact,
+pub use crate::companion::behavior::magnet::MagnetState;
+
+/// Combine both sensors once per poll. A handoff must not generate a spurious
+/// release, and leaving contact does not necessarily mean leaving proximity.
+#[cfg(any(test, target_os = "none"))]
+pub(super) fn magnetic_transition(before: MagnetState, after: MagnetState) -> Option<EventKind> {
+    use MagnetState::*;
+    match (before, after) {
+        (Away, Near) => Some(EventKind::MagneticApproach),
+        (Away | Near, Contact) => Some(EventKind::MagneticContact),
+        (Contact, Near | Away) => Some(EventKind::MagneticRelease {
+            near: after == Near,
+        }),
+        (Near, Away) => Some(EventKind::MagneticWithdraw),
+        _ => None,
+    }
 }
 
 /// Latest sensor values. `None` until the first sample arrives.
@@ -77,7 +86,7 @@ impl SystemSnapshot {
             } => self.gyro_dps = Some([gx_dps, gy_dps, gz_dps]),
             EventKind::LightLevel(level) => self.light = Some(level),
             EventKind::Presence(present) => self.presence = Some(present),
-            EventKind::BatteryLevel(level) => self.battery = Some(level),
+            EventKind::Battery { percent: level, .. } => self.battery = Some(level),
             EventKind::ModuleInserted(kind) => *self.slot(event.source) = SlotState::Module(kind),
             EventKind::ModuleRemoved(_) => *self.slot(event.source) = SlotState::Empty,
             EventKind::MagneticApproach | EventKind::MagneticOrbit => {
@@ -86,7 +95,10 @@ impl SystemSnapshot {
                 }
             }
             EventKind::MagneticContact => self.magnet = MagnetState::Contact,
-            EventKind::MagneticRelease => self.magnet = MagnetState::Away,
+            EventKind::MagneticRelease { near: true } => self.magnet = MagnetState::Near,
+            EventKind::MagneticWithdraw | EventKind::MagneticRelease { near: false } => {
+                self.magnet = MagnetState::Away
+            }
             _ => {}
         }
         *self != before
@@ -162,7 +174,13 @@ mod tests {
             !s.observe(&event(EventSource::Light, EventKind::LightLevel(42))),
             "unchanged"
         );
-        assert!(s.observe(&event(EventSource::Battery, EventKind::BatteryLevel(87))));
+        assert!(s.observe(&event(
+            EventSource::Battery,
+            EventKind::Battery {
+                percent: 87,
+                charging: false
+            }
+        )));
         assert!(s.observe(&event(
             EventSource::ModuleRight,
             EventKind::ModuleInserted(ModuleKind::Interaction)
@@ -190,7 +208,10 @@ mod tests {
             MagnetState::Contact,
             "orbit does not downgrade contact"
         );
-        s.observe(&event(EventSource::Bmm150, EventKind::MagneticRelease));
+        s.observe(&event(
+            EventSource::Bmm150,
+            EventKind::MagneticRelease { near: false },
+        ));
         assert_eq!(s.magnet, MagnetState::Away);
     }
 
@@ -216,28 +237,11 @@ mod tests {
 /// Producers fill this in their own task; consumers only copy it.
 pub use app_host::{ButtonEdge, HardwareSnapshot};
 
-/// Record the chosen board magnetometer's compensated sample and classifier
-/// edge together. The status byte is BMM150 register 0x4A, not its DRDY bit.
-pub fn record_magnetic(
-    snapshot: &mut HardwareSnapshot,
-    magnetic: [f32; 3],
-    status: u8,
-    event: Option<crate::companion::behavior::magnet::MagneticEvent>,
-) {
-    use crate::companion::behavior::magnet::MagneticEvent;
+/// Raw XYZ and register 0x4A come from one sensor. Proximity is fused separately.
+pub fn record_magnetic(snapshot: &mut HardwareSnapshot, magnetic: [f32; 3], status: u8) {
     snapshot.magnetic = magnetic;
     snapshot.magnet_status = status as u32;
     snapshot.valid |= 16;
-    match event {
-        Some(MagneticEvent::Approach { .. } | MagneticEvent::Orbit { .. }) => {
-            if snapshot.magnet_state == 0 {
-                snapshot.magnet_state = 1;
-            }
-        }
-        Some(MagneticEvent::Contact) => snapshot.magnet_state = 2,
-        Some(MagneticEvent::Release) => snapshot.magnet_state = 0,
-        _ => {}
-    }
 }
 
 /// A failed transaction invalidates the sample; it must not become a plausible
@@ -249,32 +253,51 @@ pub fn invalidate_magnetic(snapshot: &mut HardwareSnapshot) {
 #[cfg(test)]
 mod hardware_tests {
     use super::*;
-    use crate::companion::behavior::magnet::MagneticEvent;
+    #[test]
+    fn a_sensor_handoff_keeps_contact_and_a_partial_release_keeps_proximity() {
+        use MagnetState::*;
+        let mut snapshot = SystemSnapshot::new();
+        let mut seen = Vec::new();
+        for (left, right) in [
+            (Away, Near),
+            (Contact, Near),
+            (Contact, Contact),
+            (Away, Contact),
+            (Near, Contact),
+            (Near, Away),
+            (Away, Away),
+        ] {
+            let next = left.max(right);
+            if let Some(kind) = magnetic_transition(snapshot.magnet, next) {
+                seen.push(kind);
+                snapshot.observe(&SensorEvent {
+                    at_ms: 0,
+                    source: EventSource::Bmm150,
+                    kind,
+                });
+            }
+            assert_eq!(snapshot.magnet, next);
+        }
+        assert_eq!(
+            seen,
+            [
+                EventKind::MagneticApproach,
+                EventKind::MagneticContact,
+                EventKind::MagneticRelease { near: true },
+                EventKind::MagneticWithdraw
+            ]
+        );
+    }
     #[test]
     fn magnetic_producer_retains_zero_and_real_status_then_invalidates_errors() {
         let mut snapshot = HardwareSnapshot::default();
-        record_magnetic(
-            &mut snapshot,
-            [0.0, 0.0, 0.0],
-            0x42,
-            Some(MagneticEvent::Approach { confidence: 100 }),
-        );
+        record_magnetic(&mut snapshot, [0.; 3], 0x42);
         assert_eq!(snapshot.valid & 16, 16);
-        assert_eq!(snapshot.magnetic, [0.0; 3]);
+        assert_eq!(snapshot.magnetic, [0.; 3]);
         assert_eq!(snapshot.magnet_status, 0x42);
-        assert_eq!(snapshot.magnet_state, 1);
-        record_magnetic(&mut snapshot, [0.0; 3], 0, Some(MagneticEvent::Contact));
-        record_magnetic(
-            &mut snapshot,
-            [0.0; 3],
-            0,
-            Some(MagneticEvent::Orbit { confidence: 100 }),
-        );
-        assert_eq!(snapshot.magnet_state, 2);
         invalidate_magnetic(&mut snapshot);
         assert_eq!(snapshot.valid & 16, 0);
-        record_magnetic(&mut snapshot, [1.0; 3], 0, Some(MagneticEvent::Release));
-        assert_eq!(snapshot.magnet_state, 0);
+        record_magnetic(&mut snapshot, [1.; 3], 0);
         assert_eq!(snapshot.valid & 16, 16);
     }
 }

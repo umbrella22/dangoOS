@@ -62,7 +62,7 @@ pub fn ensure_ready(vfs: &mut Vfs, id: &str) -> Result<(), String> {
             Err(e) => return Err(format!("recovery check: {e}")),
         }
     }
-    Ok(())
+    super::reconcile(vfs, id)
 }
 pub fn resolve(vfs: &mut Vfs, id: &str) -> Result<Identity, String> {
     resolve_package(vfs, id, false)
@@ -124,7 +124,7 @@ pub fn recover(vfs: &mut Vfs) -> Result<(), String> {
         vfs.make_consistent("/data")
             .map_err(|e| format!("recovery metadata: {e}"))?;
     }
-    for root in ["/data/apps/.trash", "/data/apps/.clear"] {
+    for root in ["/data/apps/.trash", "/data/apps/.clear", super::PREVIOUS] {
         let entries = match vfs.read_dir(root) {
             Ok(e) => e,
             Err(Errno::NOENT) => continue,
@@ -134,7 +134,15 @@ pub fn recover(vfs: &mut Vfs) -> Result<(), String> {
             if !id_is_valid(&e.name) {
                 return Err("invalid recovery identity".into());
             }
-            finish(vfs, &e.name, &format!("{root}/{}", e.name))?;
+            if root == super::PREVIOUS {
+                super::reconcile(vfs, &e.name)?;
+            } else {
+                // A durable uninstall intent must never resurrect its backup.
+                if root == "/data/apps/.trash" {
+                    remove(vfs, &format!("{}/{}", super::PREVIOUS, e.name))?;
+                }
+                finish(vfs, &e.name, &format!("{root}/{}", e.name))?;
+            }
         }
     }
     Ok(())
@@ -156,6 +164,30 @@ mod tests {
             v.mount(name, fs);
         }
         v
+    }
+    #[test]
+    fn replacement_recovers_at_both_rename_boundaries_without_touching_saves() {
+        let mut v = vfs();
+        let live = "/data/apps/user";
+        let backup = "/data/apps/.previous/user";
+        let staged = "/data/apps/.incoming/user";
+        for dir in [live, staged, "/data/apps/.previous", "/data/appdata/user"] {
+            v.create_dir_all(dir).unwrap();
+        }
+        v.write_file("/data/appdata/user/save", b"save").unwrap();
+        v.write_file(&format!("{live}/body"), b"old").unwrap();
+        v.write_file(&format!("{staged}/body"), b"new").unwrap();
+        v.rename(live, backup).unwrap();
+        recover(&mut v).unwrap();
+        assert_eq!(v.read_file(&format!("{live}/body")).unwrap(), b"old");
+        v.rename(live, backup).unwrap();
+        v.rename(staged, live).unwrap();
+        recover(&mut v).unwrap();
+        recover(&mut v).unwrap();
+        assert!(matches!(v.stat(backup), Err(Errno::NOENT)));
+        assert!(super::super::publish(&mut v, "user", staged).is_err());
+        assert_eq!(v.read_file(&format!("{live}/body")).unwrap(), b"new");
+        assert_eq!(v.read_file("/data/appdata/user/save").unwrap(), b"save");
     }
     fn app(v: &mut Vfs, root: &str, id: &str) {
         let dir = format!("/{root}/apps/{id}");

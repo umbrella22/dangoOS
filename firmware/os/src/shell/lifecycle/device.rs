@@ -50,6 +50,13 @@ pub(crate) fn apply(
     gestures.reset_pass();
     gestures.set_full_screen(is_external_page(to));
     lvgl_port::set_pointer(0, 0, false);
+    if from == Page::App(AppId::EegReplay) {
+        crate::services::eeg::device::configure(None, false);
+        frames.last_eeg = None;
+    }
+    if to == Page::App(AppId::EegReplay) {
+        crate::services::eeg::device::configure(Some(app.eeg_config), app.eeg_paused);
+    }
     if is_external_page(from) {
         foreground::stop();
         foreground::set_pointer(0, 0, false);

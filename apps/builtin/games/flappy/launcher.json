@@ -1,6 +1,12 @@
 {
   "schema_version": 1,
   "id": "flappy",
+  "requires": {
+    "app.string_arg": 1,
+    "audio.tone": 1,
+    "hardware.button": 1,
+    "input.wait": 1
+  },
   "entry": "scripts/main.ts",
   "display_name": "Flappy Bird",
   "icon": "assets/icon.jpg",

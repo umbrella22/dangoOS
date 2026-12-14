@@ -195,13 +195,27 @@ mod tests {
                 EventKind::Activity(Expression::Idle),
                 Expression::Idle,
             ),
-            (29_000, EventKind::BatteryLevel(3), Expression::Dying),
+            (
+                29_000,
+                EventKind::Battery {
+                    percent: 3,
+                    charging: false,
+                },
+                Expression::Dying,
+            ),
             (
                 29_010,
                 EventKind::BluetoothConnection(false),
                 Expression::Dying,
             ),
-            (34_000, EventKind::BatteryLevel(80), Expression::Idle),
+            (
+                34_000,
+                EventKind::Battery {
+                    percent: 80,
+                    charging: false,
+                },
+                Expression::Idle,
+            ),
         ] {
             event(&mut runtime, at, kind);
             assert_eq!(runtime.expression(), expected, "at={at}");

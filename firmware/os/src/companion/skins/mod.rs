@@ -1,4 +1,5 @@
 //! Skin validation, transactional replacement and durable selection on a VFS.
+use crate::services::resources::install;
 use ::fs::{Errno, Kind, OpenFlags, Vfs};
 use alloc::{
     format,
@@ -20,20 +21,6 @@ pub const STAGING: &str = "/data/skins/.incoming";
 const SELECTED: &str = "/data/skins/.selected";
 pub const PLACEHOLDER_ID: &str = "placeholder";
 pub const PLACEHOLDER_NAME: &str = "团子虚影";
-pub const DEFAULT_NAME: &str = "鸣潮 · 心月狐团子";
-
-// Existing NAND packages retain their stable IDs and saved selection when
-// bundled characters are renamed. Custom packages keep their manifest names.
-fn display_name<'a>(id: &str, manifest_name: &'a str) -> &'a str {
-    match id {
-        "default" => DEFAULT_NAME,
-        "eclipse" => "玄灵 · 月蚀",
-        "normal" => "玄灵 · 常态",
-        "black-blue" => "智谱团子",
-        _ => manifest_name,
-    }
-}
-
 pub struct Loaded {
     pub id: String,
     pub skin: Rc<Skin>,
@@ -43,7 +30,7 @@ pub struct Choice {
     pub id: String,
     pub name: String,
 }
-/// Lightweight catalog: opening Settings reads names, never every image blob.
+/// Settings reads manifests and fixed-size headers, never every image blob.
 /// Full validation remains part of selecting and loading one resource.
 /// The built-in placeholder is a missing-resource fallback, not a character choice.
 pub fn choices(v: &mut Vfs) -> Result<Vec<Choice>, String> {
@@ -57,34 +44,24 @@ pub fn choices(v: &mut Vfs) -> Result<Vec<Choice>, String> {
         if entry.meta.kind != Kind::Dir || valid_id(&entry.name).is_err() {
             continue;
         }
-        let manifest = read(v, &format!("{ROOT}/{}/skin.json", entry.name), 4096).and_then(|b| {
-            serde_json::from_slice::<serde_json::Value>(&b).map_err(|_| "skin manifest JSON".into())
-        });
-        let Ok(manifest) = manifest else {
+        let dir = format!("{ROOT}/{}", entry.name);
+        let Ok(info) = manifest(v, &dir, &entry.name) else {
             continue;
         };
-        let Some(name) = manifest["name"].as_str() else {
-            continue;
-        };
-        if manifest["id"].as_str() != Some(entry.name.as_str())
-            || name.is_empty()
-            || name.len() > 96
-            || name.chars().any(char::is_control)
-        {
-            continue;
+        if matches!(current_header(v, &dir), Ok(Some(size)) if size == info.bytes) {
+            choices.push(Choice {
+                id: entry.name,
+                name: info.name,
+            });
         }
-        let name = display_name(&entry.name, name).into();
-        choices.push(Choice {
-            id: entry.name,
-            name,
-        });
     }
     let order = |id: &str| match id {
         "default" => 0,
         "eclipse" => 1,
         "normal" => 2,
         "black-blue" => 3,
-        _ => 4,
+        "gemini" => 4,
+        _ => 5,
     };
     choices.sort_by(|a, b| {
         order(&a.id)
@@ -124,7 +101,37 @@ fn read(v: &mut Vfs, path: &str, max: usize) -> Result<Vec<u8>, String> {
     v.read_file_exact(path, meta.size as usize)
         .map_err(|e| format!("{path}: {e}"))
 }
-pub fn load_dir(v: &mut Vfs, dir: &str, id: &str) -> Result<Rc<Skin>, String> {
+// Distinguish a rejected header from I/O errors: a failed read must not
+// authorize discarding either side of a prior installation.
+fn current_header(v: &mut Vfs, dir: &str) -> Result<Option<usize>, Errno> {
+    let path = format!("{dir}/fox.bin");
+    let meta = v.stat(&path)?;
+    let mut buf = [0; crate::companion::render::skin::HEADER];
+    let size = meta.size as usize;
+    if meta.kind != Kind::File || size < buf.len() {
+        return Ok(None);
+    }
+    let fd = v.open(&path, OpenFlags::READ)?;
+    let result = (|| {
+        let mut rest = &mut buf[..];
+        while !rest.is_empty() {
+            let n = v.read(fd, rest)?;
+            if n == 0 {
+                return Err(Errno::IO);
+            }
+            rest = &mut rest[n..];
+        }
+        Ok(())
+    })();
+    result.and(v.close(fd))?;
+    Ok(Skin::header(&buf, size).ok().map(|_| size))
+}
+struct Manifest {
+    name: String,
+    bytes: usize,
+    crc: u32,
+}
+fn manifest(v: &mut Vfs, dir: &str, id: &str) -> Result<Manifest, String> {
     valid_id(id)?;
     let bytes = read(v, &format!("{dir}/skin.json"), 4096)?;
     let manifest = json::parse(core::str::from_utf8(&bytes).map_err(|_| "skin manifest UTF-8")?)?;
@@ -162,10 +169,16 @@ pub fn load_dir(v: &mut Vfs, dir: &str, id: &str) -> Result<Rc<Skin>, String> {
     if canvas.len() != 2 || num(canvas.first())? != W as u32 || num(canvas.get(1))? != H as u32 {
         return Err("skin manifest canvas mismatch".into());
     }
+    Ok(Manifest {
+        name: text(&manifest, "name")?.into(),
+        bytes: num(manifest.get("binary_bytes"))? as usize,
+        crc: num(manifest.get("binary_crc32"))?,
+    })
+}
+pub fn load_dir(v: &mut Vfs, dir: &str, id: &str) -> Result<Rc<Skin>, String> {
+    let info = manifest(v, dir, id)?;
     let binary = read(v, &format!("{dir}/fox.bin"), MAX_BYTES)?;
-    if num(manifest.get("binary_bytes"))? as usize != binary.len()
-        || num(manifest.get("binary_crc32"))? != crc32(&binary)
-    {
+    if info.bytes != binary.len() || info.crc != crc32(&binary) {
         return Err("skin manifest binary length/checksum mismatch".into());
     }
     Skin::parse(binary)
@@ -279,31 +292,27 @@ pub fn commit(v: &mut Vfs, id: &str) -> Result<(), String> {
     valid_id(id)?;
     let staged = format!("{STAGING}/{id}");
     load_dir(v, &staged, id)?; // complete validation before touching installed data
-    recover(v, id)?;
     let target = format!("{ROOT}/{id}");
     let backup = format!("{ROOT}/.previous/{id}");
     v.create_dir_all(&format!("{ROOT}/.previous"))
         .map_err(|e| e.to_string())?;
-    let old = match v.stat(&target) {
-        Ok(_) => true,
-        Err(Errno::NOENT) => false,
-        Err(e) => return Err(e.to_string()),
-    };
-    if old {
-        v.rename(&target, &backup)
-            .map_err(|e| format!("skin backup: {e}"))?;
-    }
-    if let Err(e) = v.rename(&staged, &target) {
-        if old {
-            v.rename(&backup, &target)
-                .map_err(|r| format!("skin rename {e}; rollback pending {r}"))?;
+    if install::exists(v, &target)? && install::exists(v, &backup)? {
+        // A full install must also work when neither previous generation
+        // belongs to this firmware. No old decoder is needed for that case.
+        let obsolete = |v: &mut Vfs, dir: &str| match current_header(v, dir) {
+            Ok(header) => Ok(header.is_none()),
+            Err(Errno::NOENT) => Ok(true),
+            Err(e) => Err(format!("skin header: {e}")),
+        };
+        if obsolete(v, &target)? && obsolete(v, &backup)? {
+            remove_if_present(v, &backup)?;
+        } else {
+            recover(v, id)?;
         }
-        return Err(format!("skin rename: {e}"));
     }
-    // Installed new package is complete. Cleanup is recoverable and must not
-    // turn a committed replacement into a misleading protocol failure.
-    let _ = remove_if_present(v, &backup);
-    Ok(())
+    install::publish(v, &staged, &target, &backup, |v| {
+        load_dir(v, &target, id).map(drop)
+    })
 }
 pub fn remove(v: &mut Vfs, id: &str) -> Result<(), String> {
     valid_id(id)?;
@@ -391,7 +400,7 @@ mod tests {
         let catalog = choices(&mut v).unwrap();
         assert_eq!(
             (catalog[0].id.as_str(), catalog[0].name.as_str()),
-            ("default", DEFAULT_NAME)
+            ("default", "Test")
         );
         assert_eq!(catalog.len(), 1);
         assert_eq!(list(&mut v).unwrap(), "skin-ls placeholder default");
@@ -408,48 +417,47 @@ mod tests {
         assert_eq!(restore(&mut v, &mut |_| {}).id, PLACEHOLDER_ID);
     }
     #[test]
-    fn renamed_bundled_characters_keep_existing_nand_ids_and_custom_names() {
+    fn catalog_uses_manifest_name_and_rejects_wrong_headers_without_decoding_layers() {
         let mut v = disk();
-        for (id, name) in [
-            ("default", "狐狸团子"),
-            ("eclipse", "月蚀"),
-            ("normal", "常态"),
-            ("black-blue", "黑发蓝挑染"),
-            ("custom", "自定义团子"),
-        ] {
-            let path = format!("{ROOT}/{id}");
-            v.create_dir_all(&path).unwrap();
-            let manifest = serde_json::json!({"id": id, "name": name});
-            v.write_file(
-                &format!("{path}/skin.json"),
-                manifest.to_string().as_bytes(),
-            )
-            .unwrap();
+        install(&mut v, "eclipse", 0);
+        let path = format!("{ROOT}/eclipse/fox.bin");
+        let mut bytes = v.read_file(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        v.write_file(&path, &bytes).unwrap();
+        assert_eq!(choices(&mut v).unwrap()[0].name, "Test");
+        assert!(select(&mut v, "eclipse").is_err());
+        bytes[8..12].fill(0);
+        v.write_file(&path, &bytes).unwrap();
+        assert!(choices(&mut v).unwrap().is_empty());
+        assert_eq!(v.open_files(), 0);
+    }
+    #[test]
+    fn two_incompatible_generations_do_not_block_a_valid_install() {
+        let mut v = disk();
+        install(&mut v, "good", 0);
+        select(&mut v, "good").unwrap();
+        let dir = format!("{ROOT}/good");
+        let backup = format!("{ROOT}/.previous/good");
+        v.create_dir_all(&backup).unwrap();
+        let mut old = fixture(0);
+        old[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let manifest = format!(
+            r#"{{"schema_version":1,"id":"good","name":"Old","version":"3","canvas":[352,336],"binary_bytes":{},"binary_crc32":{}}}"#,
+            old.len(),
+            crc32(&old)
+        );
+        for path in [&dir, &backup] {
+            v.write_file(&format!("{path}/fox.bin"), &old).unwrap();
+            v.write_file(&format!("{path}/skin.json"), manifest.as_bytes())
+                .unwrap();
         }
-        persist(&mut v, "black-blue").unwrap();
-        let before = v
-            .read_file(&format!("{ROOT}/black-blue/skin.json"))
-            .unwrap();
-        let catalog = choices(&mut v).unwrap();
-        assert_eq!(
-            catalog
-                .iter()
-                .map(|c| (c.id.as_str(), c.name.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                ("default", "鸣潮 · 心月狐团子"),
-                ("eclipse", "玄灵 · 月蚀"),
-                ("normal", "玄灵 · 常态"),
-                ("black-blue", "智谱团子"),
-                ("custom", "自定义团子"),
-            ]
-        );
-        assert_eq!(selected(&mut v).unwrap(), "black-blue");
-        assert_eq!(
-            v.read_file(&format!("{ROOT}/black-blue/skin.json"))
-                .unwrap(),
-            before
-        );
+        assert!(choices(&mut v).unwrap().is_empty());
+        assert!(commit(&mut v, "good").is_err());
+        assert!(v.stat(&dir).is_ok() && v.stat(&backup).is_ok());
+        install(&mut v, "good", 0x7800);
+        assert_eq!(selected(&mut v).unwrap(), "good");
+        assert_eq!(restore(&mut v, &mut |_| panic!()).id, "good");
+        assert!(matches!(v.stat(&backup), Err(Errno::NOENT)));
     }
     #[test]
     fn prepared_selection_reuses_validated_pixels_and_preserves_the_previous_choice_on_failure() {
@@ -469,12 +477,10 @@ mod tests {
         assert_eq!(selected(&mut v).unwrap(), "one");
     }
     #[test]
-    #[ignore = "requires private design/dango-family artwork"]
     fn family_catalog_persists_a_validated_choice_and_reloads_that_character() {
         let mut v = disk();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../design/dango-family/skins");
-        for id in ["eclipse", "normal", "black-blue"] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/skins");
+        for id in ["default", "eclipse", "normal", "black-blue", "gemini"] {
             let manifest = std::fs::read(root.join(id).join("skin.json")).unwrap();
             let binary = std::fs::read(root.join(id).join("fox.bin")).unwrap();
             let path = format!("{ROOT}/{id}");
@@ -486,17 +492,28 @@ mod tests {
         let catalog = choices(&mut v).unwrap();
         assert_eq!(
             catalog.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-            ["玄灵 · 月蚀", "玄灵 · 常态", "智谱团子"]
+            [
+                "鸣潮 · 心月狐团子",
+                "玄灵 · 月蚀",
+                "玄灵 · 常态",
+                "智谱团子",
+                "Gemini 团子"
+            ]
         );
         select(&mut v, "normal").unwrap();
         assert_eq!(selected(&mut v).unwrap(), "normal");
         let normal = restore(&mut v, &mut |_| panic!("valid selection fell back"));
         assert_eq!(normal.id, "normal");
-        let before = pixels(normal.skin);
+        let gemini = select_loaded(&mut v, "gemini").unwrap();
+        let before = pixels(gemini.skin);
+        assert_ne!(before, pixels(normal.skin));
+        let reloaded = restore(&mut v, &mut |_| panic!("Gemini fell back"));
+        assert_eq!(reloaded.id, "gemini");
+        assert_eq!(pixels(reloaded.skin), before);
         v.write_file(&format!("{ROOT}/eclipse/fox.bin"), b"broken")
             .unwrap();
         assert!(select(&mut v, "eclipse").is_err());
-        assert_eq!(selected(&mut v).unwrap(), "normal");
+        assert_eq!(selected(&mut v).unwrap(), "gemini");
         assert_eq!(pixels(restore(&mut v, &mut |_| {}).skin), before);
     }
     #[test]
@@ -560,6 +577,32 @@ mod tests {
             assert!(select(&mut v, id).is_err());
             assert!(commit(&mut v, id).is_err());
         }
+    }
+    #[test]
+    fn a_legacy_backup_does_not_block_reinstalling_the_selected_v4_skin() {
+        let mut v = disk();
+        install(&mut v, "good", 0);
+        select(&mut v, "good").unwrap();
+        let backup = format!("{ROOT}/.previous/good");
+        v.rename(&format!("{ROOT}/good"), &backup).unwrap();
+        // Simulate an interrupted pre-v4 replacement with intact manifest CRC.
+        let mut old = fixture(0);
+        old[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let manifest = format!(
+            r#"{{"schema_version":1,"id":"good","name":"Old","version":"3","canvas":[352,336],"binary_bytes":{},"binary_crc32":{}}}"#,
+            old.len(),
+            crc32(&old)
+        );
+        v.write_file(&format!("{backup}/fox.bin"), &old).unwrap();
+        v.write_file(&format!("{backup}/skin.json"), manifest.as_bytes())
+            .unwrap();
+        assert_eq!(restore(&mut v, &mut |_| {}).id, PLACEHOLDER_ID);
+        assert_eq!(selected(&mut v).unwrap(), "good");
+        assert!(commit(&mut v, "good").is_err()); // No replacement staged yet.
+        assert!(v.stat(&backup).is_ok());
+        install(&mut v, "good", 0x7800);
+        assert_eq!(restore(&mut v, &mut |_| panic!("v4 fell back")).id, "good");
+        assert!(matches!(v.stat(&backup), Err(Errno::NOENT)));
     }
     #[test]
     fn backup_recovers_after_interrupted_directory_swap_and_preserves_valid_old_data() {

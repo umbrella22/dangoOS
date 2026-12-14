@@ -29,8 +29,8 @@ def build_fixture(cmd, *, check):
     (output / "build-report.json").write_text(json.dumps({
         "applications": [{"id": manifest["id"], "entry": manifest["entry"], "bytes": len(data),
                           "sha256": hashlib.sha256(data).hexdigest()}],
-        "toolchain": {"version": "0.4.0"},
-        "sdk": {"version": "0.4.0", "s31": {"abi": 3}},
+        "toolchain": {"version": "0.5.0"},
+        "sdk": {"version": "0.5.0", "s31": {"abi": 4}},
     }))
 
 
@@ -45,7 +45,7 @@ class BuildAppsTests(unittest.TestCase):
         output = self.root / "builtin"
         API.build(API.SOURCE, output, sdk=self.root / "sdk", offline=True, check=True)
         report = json.loads((output / "build-report.json").read_bytes())
-        self.assertEqual((report["engine"], report["abi"]), ("embedts", 3))
+        self.assertEqual((report["engine"], report["abi"]), ("embedts", 4))
         self.assertEqual({app["id"] for app in report["applications"]}, {"2048", "dino", "flappy", "photo", "snake"})
         self.assertEqual(builder.call_count, 5)
         for app in report["applications"]:

@@ -1,4 +1,4 @@
-//! Little-endian ABI 3 payloads for the foreground View service.
+//! Little-endian ABI 4 payloads for the foreground View service.
 use alloc::vec::Vec;
 
 pub const MOUNT: u8 = 1;

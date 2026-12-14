@@ -1,6 +1,13 @@
 {
   "schema_version": 1,
   "id": "photo",
+  "requires": {
+    "app.string_arg": 1,
+    "input.wait": 1,
+    "photos.draw": 1,
+    "photos.list": 1,
+    "photos.remove": 1
+  },
   "entry": "scripts/main.ts",
   "display_name": "Photo",
   "args": {},

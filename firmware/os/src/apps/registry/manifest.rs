@@ -54,13 +54,8 @@ pub fn parse_manifest(text: &str, dir_name: &str) -> Result<Manifest, String> {
     if !id_is_valid(&id) || id != dir_name {
         return Err(format!("id {id:?} does not match the directory"));
     }
+    crate::apps::ts::capabilities::validate(&root, &id)?;
     let entry = string("entry")?.ok_or("entry missing")?;
-    if entry.ends_with(".etb") {
-        return Err("EmbedTS bytecode is retired. Rebuild the TypeScript source as .etapp".into());
-    }
-    if entry.ends_with(".lua") {
-        return Err("Lua apps are retired. Install an EmbedTS ABI 3 .etapp".into());
-    }
     if !relative_path_is_valid(&entry) || !crate::apps::ts::image::is_entry(&entry) {
         return Err(format!("bad entry {entry:?}"));
     }

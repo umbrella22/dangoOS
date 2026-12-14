@@ -27,6 +27,9 @@ pub enum AppMsg {
     Lights(bool),
     /// Settings: vibration motor.
     Haptics(bool),
+    EegSource,
+    EegMode,
+    EegPause,
     CameraCapture,
     VoiceToggle,
     VoiceCancel,

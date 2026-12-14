@@ -125,7 +125,7 @@ pub enum FoxPose {
 }
 
 impl FoxPose {
-    /// Stable on-disk pose order for skin format version 1.
+    /// Stable on-disk pose order for skin format version 4.
     pub const ALL: [Self; 25] = [
         Self::Idle,
         Self::Sleep,
@@ -153,15 +153,6 @@ impl FoxPose {
         Self::BluetoothConnected,
         Self::MusicPlaying,
     ];
-    /// Legacy twenty-pose packages retain their own art for new events.
-    pub const fn legacy_fallback(self) -> Self {
-        match self {
-            Self::NetworkDisconnected | Self::BluetoothDisconnected => Self::Puzzled,
-            Self::NetworkConnected | Self::BluetoothConnected => Self::Happy,
-            Self::MusicPlaying => Self::Satisfied,
-            other => other,
-        }
-    }
 }
 
 impl From<Expression> for FoxPose {
@@ -190,6 +181,8 @@ impl From<Expression> for FoxPose {
             Expression::BluetoothDisconnected => Self::BluetoothDisconnected,
             Expression::BluetoothConnected => Self::BluetoothConnected,
             Expression::MusicPlaying => Self::MusicPlaying,
+            Expression::Annoyed => Self::Annoyed,
+            Expression::Charging => Self::Charging,
         }
     }
 }
@@ -223,21 +216,14 @@ mod tests {
                 all.extend(list.iter());
             }
             for img in all {
-                let rle = &skin.blob()[img.off as usize..(img.off + img.len) as usize];
-                assert_eq!(rle.len() % 2, 0);
-                let mut px = 0usize;
-                let mut x = 0usize;
-                for pair in rle.chunks_exact(2) {
-                    assert!(pair[0] > 0);
-                    assert!(pair[1] == TRANSPARENT || (pair[1] as usize) < skin.palette().len());
-                    x += pair[0] as usize;
-                    assert!(x <= img.w as usize, "pose {n}: run crosses the row end");
-                    if x == img.w as usize {
-                        x = 0;
-                    }
-                    px += pair[0] as usize;
-                }
-                assert_eq!(px, img.w as usize * img.h as usize, "pose {n}");
+                let mut pixels = vec![0u8; img.w as usize * img.h as usize];
+                skin.decode_indexed(img, &mut pixels);
+                assert!(
+                    pixels
+                        .iter()
+                        .all(|&v| v == TRANSPARENT || (v as usize) < skin.palette().len()),
+                    "pose {n}: invalid palette index"
+                );
                 assert!(img.x >= 0 && img.y >= 0);
                 assert!(
                     img.x as usize + img.w as usize <= W && img.y as usize + img.h as usize <= H
@@ -249,12 +235,12 @@ mod tests {
     #[test]
     fn base_poses_are_opaque_and_canvas_sized() {
         let skin = skin::Skin::parse(skin::fixture(0)).unwrap();
+        let mut pixels = vec![0u8; W * H];
         for pose in FoxPose::ALL {
             let pose = skin.pose(pose);
             assert_eq!((pose.base.w as usize, pose.base.h as usize), (W, H));
-            let rle =
-                &skin.blob()[pose.base.off as usize..(pose.base.off + pose.base.len) as usize];
-            assert!(!rle.chunks_exact(2).any(|p| p[1] == TRANSPARENT));
+            skin.decode_indexed(&pose.base, &mut pixels);
+            assert!(!pixels.contains(&TRANSPARENT));
         }
     }
 
@@ -346,30 +332,7 @@ mod tests {
         let mut r = FoxRenderer::new();
         let mut out = vec![0u16; PIXELS];
         let skin = skin::reference();
-        for pose in 0..20u8 {
-            // SAFETY-free conversion through the table index.
-            let p = [
-                FoxPose::Idle,
-                FoxPose::Sleep,
-                FoxPose::Curious,
-                FoxPose::Happy,
-                FoxPose::Puzzled,
-                FoxPose::Confused,
-                FoxPose::Surprised,
-                FoxPose::Panic,
-                FoxPose::Angry,
-                FoxPose::Satisfied,
-                FoxPose::Listening,
-                FoxPose::Thinking,
-                FoxPose::Speaking,
-                FoxPose::Error,
-                FoxPose::Tired,
-                FoxPose::Dying,
-                FoxPose::Annoyed,
-                FoxPose::Charging,
-                FoxPose::Peering,
-                FoxPose::Dazzled,
-            ][pose as usize];
+        for p in FoxPose::ALL {
             let mut a = FoxAnimator::with_skin(FoxPose::Idle, skin.clone());
             a.set_pose(p);
             for _ in 0..200 {

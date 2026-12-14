@@ -1,17 +1,13 @@
 // Flappy Flight on the S31 surface. See LICENSE and SOURCE.json.
 import { open, rgb } from "@dango/sdk/display";
 import { at, boolArg, numberArg, Random, setAt } from "@dango/sdk/game";
-import { request, requestVoid } from "@dango/sdk/native";
+import { buttonPressed, getStringArg, readTouch, tone } from "@dango/sdk/device";
 import { nowMs, print, sleep } from "@dango/sdk/system";
 
 interface Pipe {
   x: number;
   gap: number;
   passed: boolean;
-}
-
-interface Touch {
-  presses: number;
 }
 
 function pixel(value: number): number {
@@ -26,7 +22,7 @@ export async function main(): Promise<void> {
     const height = info.height;
     const duration = numberArg("run_time_ms", 180000, 0);
     const pin = Math.floor(numberArg("pin", numberArg("button_gpio", -1, -1, 63), -1, 63));
-    const rawMode = (await request("app.string_arg", '["input_mode"]')) as string;
+    const rawMode = await getStringArg("input_mode");
     const mode = rawMode === "" ? (pin < 0 ? "touch" : "button") : rawMode;
     const touchEnabled = boolArg("enable_touch", mode !== "button");
     const buttonEnabled = pin >= 0 && mode !== "touch";
@@ -112,8 +108,8 @@ export async function main(): Promise<void> {
       const elapsed = Math.min(66, Math.max(1, tick - last));
       const frames = elapsed / 33;
       last = tick;
-      const touch = (await request("input.touch", "[]")) as Touch;
-      const button = buttonEnabled ? (await request("hardware.button", JSON.stringify([pin]))) as boolean : false;
+      const touch = await readTouch(0);
+      const button = buttonEnabled ? await buttonPressed(pin) : false;
       const flap = (touchEnabled && touch.presses !== presses) || (button && !held);
       presses = touch.presses;
       held = button;
@@ -127,7 +123,7 @@ export async function main(): Promise<void> {
           state = 1;
         }
         velocity = -7.4;
-        await requestVoid("audio.tone", "[760,42]");
+        await tone(760, 42);
       }
       if (state === 1) {
         const travel = 3.15 * frames;
@@ -159,9 +155,9 @@ export async function main(): Promise<void> {
         if (hit) {
           state = 2;
           birdY = Math.max(radius, Math.min(floor - radius, birdY));
-          await requestVoid("audio.tone", "[210,140]");
+          await tone(210, 140);
         } else if (point) {
-          await requestVoid("audio.tone", "[1040,70]");
+          await tone(1040, 70);
         }
         draw();
         await screen.present();

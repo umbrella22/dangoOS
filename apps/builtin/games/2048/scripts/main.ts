@@ -1,16 +1,8 @@
 // Touch puzzle for S31. The application license covers the original Lua game.
 import { open, rgb } from "@dango/sdk/display";
 import { Random, at, numberArg, setAt } from "@dango/sdk/game";
-import { request, requestVoid } from "@dango/sdk/native";
+import { readTouch, tone } from "@dango/sdk/device";
 import { nowMs, print, sleep } from "@dango/sdk/system";
-
-interface Touch {
-  releases: number;
-  start_x: number;
-  start_y: number;
-  end_x: number;
-  end_y: number;
-}
 
 interface Tile {
   value: number;
@@ -158,15 +150,15 @@ export async function main(): Promise<void> {
     draw(1);
     await screen.present();
     print("[game_2048] ready");
-    await requestVoid("audio.tone", "[660,80]");
+    await tone(660, 80);
     const started = nowMs();
     let lastRelease = 0;
     while (duration === 0 || nowMs() - started < duration) {
-      const touch = (await request("input.touch", "[]")) as Touch;
+      const touch = await readTouch(0);
       if (touch.releases !== lastRelease) {
         lastRelease = touch.releases;
-        const dx = touch.end_x - touch.start_x;
-        const dy = touch.end_y - touch.start_y;
+        const dx = touch.endX - touch.startX;
+        const dy = touch.endY - touch.startY;
         if (Math.max(Math.abs(dx), Math.abs(dy)) >= 44) {
           if (over) {
             board = Array.from({ length: 16 }, (_, i) => i * 0);
@@ -175,21 +167,21 @@ export async function main(): Promise<void> {
             over = false;
             addTile();
             addTile();
-            await requestVoid("audio.tone", "[660,80]");
+            await tone(660, 80);
           } else {
             const direction = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 1 : 0) : (dy > 0 ? 3 : 2);
             const gained = slide(direction);
             if (gained >= 0) {
-              await requestVoid("audio.tone", gained > 0 ? "[920,80]" : "[360,48]");
+              await tone(gained > 0 ? 920 : 360, gained > 0 ? 80 : 48);
               for (let frame = 1; frame <= 3; frame++) {
                 draw(1 - (4 - frame) * (4 - frame) / 16);
                 await screen.present();
               }
               addTile();
               over = !canMove(board);
-              if (over) await requestVoid("audio.tone", "[180,220]");
+              if (over) await tone(180, 220);
             } else {
-              await requestVoid("audio.tone", "[150,70]");
+              await tone(150, 70);
             }
           }
           draw(1);

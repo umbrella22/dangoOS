@@ -241,8 +241,10 @@ fn a_tap_anywhere_on_a_launcher_tile_opens_its_app() {
                 .collect(),
         }
     }
-    // Two filesystem apps follow the four native Rust applications.
-    app.set_registry(system_apps());
+    // Five native apps and one filesystem app fit the fixed launcher grid.
+    let mut fixed = system_apps();
+    fixed.apps.truncate(1);
+    app.set_registry(fixed);
     ui.mount(&app).expect("mount");
 
     // Tile centres: rows of three 120 px columns, 16 px apart, centred;
@@ -252,8 +254,8 @@ fn a_tap_anywhere_on_a_launcher_tile_opens_its_app() {
         (240, 140, AppId::Sensors),
         (376, 140, AppId::Timer),
         (104, 298, AppId::Camera),
-        (240, 298, AppId::External(0)),
-        (376, 298, AppId::External(1)),
+        (240, 298, AppId::EegReplay),
+        (376, 298, AppId::External(0)),
     ];
     for (x, icon_y, id) in tiles {
         for y in [icon_y, icon_y + 72] {

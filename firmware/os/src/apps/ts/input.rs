@@ -1,18 +1,16 @@
 //! A completed contact survives between polls even when a tap fits in one frame.
-#[derive(Clone, Copy, Default, serde::Serialize)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Touch {
+    #[cfg(target_os = "none")]
+    at: u32,
     presses: u32,
     releases: u32,
     pressed: bool,
     start_x: i32,
     start_y: i32,
-    #[serde(skip)]
     last_x: i32,
-    #[serde(skip)]
     last_y: i32,
-    #[serde(skip)]
     drag_x: i32,
-    #[serde(skip)]
     drag_y: i32,
     end_x: i32,
     end_y: i32,
@@ -21,6 +19,7 @@ pub(super) struct Touch {
 impl Touch {
     #[cfg(target_os = "none")]
     const EMPTY: Self = Self {
+        at: 0,
         presses: 0,
         releases: 0,
         pressed: false,
@@ -34,6 +33,19 @@ impl Touch {
         end_y: 0,
     };
 
+    #[cfg(target_os = "none")]
+    pub(super) fn words(&self) -> [u32; 8] {
+        [
+            self.presses,
+            self.releases,
+            self.pressed as u32,
+            self.start_x as u32,
+            self.start_y as u32,
+            self.end_x as u32,
+            self.end_y as u32,
+            self.at,
+        ]
+    }
     fn update(&mut self, x: i32, y: i32, pressed: bool) {
         match (self.pressed, pressed) {
             (false, true) => {
@@ -72,12 +84,20 @@ mod device {
         critical_section::Mutex::new(Cell::new(Touch::EMPTY));
 
     pub fn update(x: i32, y: i32, pressed: bool) {
-        critical_section::with(|cs| {
+        let changed = critical_section::with(|cs| {
             let cell = TOUCH.borrow(cs);
             let mut touch = cell.get();
+            let changed = touch.pressed != pressed;
+            if changed {
+                touch.at = super::super::motion::time_ms();
+            }
             touch.update(x, y, pressed);
             cell.set(touch);
+            changed
         });
+        if changed {
+            super::super::motion::contact();
+        }
     }
 
     pub fn reset() {

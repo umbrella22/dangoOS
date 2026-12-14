@@ -28,7 +28,7 @@ def fonts_fixture(root):
     return report
 
 
-APP_IMAGE = b"DGTSAOT\0\x03\0\0\0" + b"\0" * 24 + b"\x67\x80\0\0"
+APP_IMAGE = b"DGTSAOT\0\x04\0\0\0" + b"\0" * 24 + b"\x67\x80\0\0"
 
 
 def app_fixture(root, identity="example"):
@@ -138,12 +138,17 @@ class ResourceBundlesTests(unittest.TestCase):
         manifest = {"ui_fonts": {"id": "expected"}, "nand_skins": [{"id": "eclipse"}],
                     "application_bundles": [{"id": "example"}]}
         device, console = Device(), Console()
-        with patch.object(device, "command", return_value="@ok fonts-status expected=wrong"), \
+        with patch.object(device, "command", return_value="@ok ts-capabilities 3 display=1") as command, \
+                patch.object(INSTALL, "install_skins") as skins, self.assertRaisesRegex(ValueError, "ABI 4"):
+            INSTALL.install_resources(console, device, self.root, manifest)
+        skins.assert_not_called()
+        command.assert_called_once_with("ts-capabilities snake display")
+        with patch.object(device, "command", side_effect=["@ok ts-capabilities 4 display=1", "@ok fonts-status expected=wrong"]), \
                 patch.object(INSTALL, "install_skins") as skins, self.assertRaises(ValueError):
             INSTALL.install_resources(console, device, self.root, manifest)
         skins.assert_not_called()
         for update_apps in (False, True):
-            with patch.object(device, "command", return_value="@ok fonts-status expected=expected"), \
+            with patch.object(device, "command", side_effect=["@ok ts-capabilities 4 display=1", "@ok fonts-status expected=expected"]), \
                     patch.object(INSTALL, "install_skins"), patch.object(console, "push_fonts", create=True) as fonts, \
                     patch.object(console, "push_bundle", create=True) as apps, contextlib.redirect_stdout(io.StringIO()):
                 INSTALL.install_resources(console, device, self.root, manifest, update_apps=update_apps)

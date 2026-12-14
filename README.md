@@ -6,11 +6,11 @@
 
 [下载固件](https://github.com/umbrella22/dangoOS/releases) · [内置应用](apps/README.md) · [安装与发布](tools/release/README.md) · [更新日志](CHANGELOG.md)
 
-## 四个团子，随时切换
+## 五个团子，随时切换
 
-| 鸣潮 · 心月狐团子 | 玄灵 · 月蚀 | 玄灵 · 常态 | GLM拟人团子 |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/media/screenshots/default.png" width="210" alt="鸣潮 · 心月狐团子主页"> | <img src="docs/media/screenshots/eclipse.png" width="210" alt="玄灵 · 月蚀主页"> | <img src="docs/media/screenshots/normal.png" width="210" alt="玄灵 · 常态主页"> | <img src="docs/media/screenshots/black-blue.png" width="210" alt="GLM拟人团子主页"> |
+| 鸣潮 · 心月狐团子 | 玄灵 · 月蚀 | 玄灵 · 常态 | GLM拟人团子 | Gemini 团子 |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/media/screenshots/default.png" width="210" alt="鸣潮 · 心月狐团子主页"> | <img src="docs/media/screenshots/eclipse.png" width="210" alt="玄灵 · 月蚀主页"> | <img src="docs/media/screenshots/normal.png" width="210" alt="玄灵 · 常态主页"> | <img src="docs/media/screenshots/black-blue.png" width="210" alt="GLM拟人团子主页"> | <img src="docs/media/screenshots/gemini.png" width="210" alt="Gemini 团子主页"> |
 
 在 **设置 → 更换团子** 中选择喜欢的形象。设置首页会显示当前团子的名字，选中项以橙色边框和对勾标记；切换时显示加载动画，重启后保留选择。
 
@@ -23,8 +23,9 @@
 | **鸣潮 · 心月狐团子** | 角色版权归 **广州库洛科技有限公司** 所有。 |
 | **GLM拟人团子**（固件内显示为「智谱团子」） | 角色版权归 bilibili UP 主 **[ZipZipPipe](https://space.bilibili.com/4168597)** 所有。 |
 | **玄灵 · 月蚀 / 玄灵 · 常态** | **玄灵**为本项目自创角色，月蚀与常态是该角色的两种形态。 |
+| **Gemini 团子**（哈吉米） | 根据提供的形象参考制作，保留蓝紫发色、红金异瞳、星饰和猫猫嘴。 |
 
-本项目的团子图像与表情素材均使用 **GPT-IMAGE-2.5 家族模型**制作。上表标明各角色的来源与版权归属。
+团子原稿与表情素材使用 GPT-Image 2.5 / 2.6 家族模型和 PhotoCraft 制作，最终以各自的 RGB565 调色板打包。
 
 ## 不止陪伴
 
@@ -35,6 +36,7 @@
 - **随手玩一局**：内置 2048、Dino 和 Flappy Bird 支持触摸操作，Snake 提供自动演示。
 - **记录和查看**：连接左侧相机模块拍照，在 Photo 相册中浏览和删除照片。
 - **看看周围**：传感器页面显示姿态、磁场和环境信息，计时器处理日常倒计时。
+- **EEG 回放**默认从 NAND 解码 ADS1299 格式的录音，显示双通道 Sigma 包络、Fp1 频带功率和板上延迟。[回放操作与实测](tools/eeg-replay-check/README.md)
 - **听点音乐**：开启经典蓝牙后连接 `ESP-Mosaico Audio`，通过板载扬声器播放手机或电脑的音频。
 - **独立应用**：EmbedTS 应用可通过 USB 单独安装和更新，照片与存档保存在设备中。
 
@@ -78,13 +80,13 @@ python3 tools/device/console.py voice-status --port RUNTIME_PORT
 
 支持 **ESP-Mosaico V1.2 / ESP32-S31**，配备 480 × 480 AMOLED 触摸屏、16 MiB NOR 与 128 MiB NAND。左槽相机等功能需要对应扩展模块。
 
-v0.8.0 沿用 v0.5.0 引入的独立 Recovery 与单个 12 MiB 主应用分区，布局为 `S31ONE03`。**v0.4.4 及更早的 A/B 布局需要使用本版 `full.zip` 全量迁移。** 使用包前核对 `SHA256SUMS` 和布局。
+0.9.0 开发版使用独立 Recovery 与 `S31ONE03` 布局。**跨代升级使用匹配的 full ZIP**，同时安装 v4 团子和字体；旧应用需用 EmbedTS 0.5.0 重编为 ABI 4。`main` 用于同代固件更新。安装前核对 `SHA256SUMS`，并备份需要保留的 NOR 内容。
 
 | 安装包       | 用途                                                                                 |
 | ------------ | ------------------------------------------------------------------------------------ |
-| `*-full.zip` | 首次安装、恢复或更新系统资源。包含完整系统镜像、四套 NAND 团子、应用与字体包和安装工具。 |
+| `*-full.zip` | 首次安装、恢复或更新系统资源。包含完整系统镜像、配套的 NAND 团子、应用与字体包和安装工具。 |
 | `*-main.zip` | 采用 `S31ONE03` 的设备通过独立 Recovery 更新主应用。包含独立资源和 USB 工具。 |
-| `*-embedts-main.bin` | 采用 `S31ONE03` 的设备通过 Recovery 安装 EmbedTS ABI 3 固件。USB 命令见 ZIP 内的 `INSTALL.md`。 |
+| `*-main.bin` | 采用 `S31ONE03` 的设备通过 Recovery 安装 EmbedTS ABI 4 固件。USB 命令见 ZIP 内的 `INSTALL.md`。 |
 
 首次安装：按住 BOOT，短按 RESET，再松开 BOOT，进入下载模式。在解压目录执行：
 
@@ -93,7 +95,7 @@ python3 -m pip install -r requirements.txt
 python3 install.py --flash-port ROM_PORT --port RUNTIME_PORT
 ```
 
-将 `ROM_PORT` 换成下载模式端口，将 `RUNTIME_PORT` 换成启动后的 USB 端口，例如 `/dev/cu.usbmodem…`、`/dev/ttyACM0` 或 `COM3`。安装器会依次刷入系统、等待启动、安装四套团子与匹配字体。全量刷写覆盖 NOR 系统内容，独立 NAND 中的照片、存档和偏好保留。全新 NAND 需要显式初始化，具体参数见包内 `INSTALL.md`。
+将 `ROM_PORT` 换成下载模式端口，将 `RUNTIME_PORT` 换成启动后的 USB 端口，例如 `/dev/cu.usbmodem…`、`/dev/ttyACM0` 或 `COM3`。安装器会依次刷入系统、等待启动、安装配套团子与匹配字体。全量刷写覆盖 NOR 系统内容，独立 NAND 中的照片、存档和偏好保留。全新 NAND 需要显式初始化，具体参数见包内 `INSTALL.md`。
 
 已经采用 `S31ONE03` 的设备可以使用设置中的无线更新。无线更新保留现有团子资源；需要同步新版团子时，在任一发布 ZIP 的解压目录执行：
 
@@ -101,7 +103,7 @@ python3 install.py --flash-port ROM_PORT --port RUNTIME_PORT
 python3 install.py --port RUNTIME_PORT
 ```
 
-安装器会校验并更新随包提供的四套团子与匹配字体，保留当前团子选择和其他用户文件。所有完整角色均为独立资源；缺少资源时显示内置的[狐狸团子虚影与问号](docs/media/screenshots/placeholder.png)。首次从 system 默认心月狐迁移时，补装 `default` 资源包即可恢复原角色。USB 固件升级步骤同样见包内 `INSTALL.md`。
+安装器会校验并更新随包提供的团子与匹配字体，保留当前团子选择和其他用户文件。当前固件只读取 v4 团子包。仅刷主镜像不会更新 NAND 上的旧包；资源缺失或不兼容时显示内置的[狐狸团子虚影与问号](docs/media/screenshots/placeholder.png)。首次从 system 默认心月狐迁移时，补装 `default` 资源包即可恢复原角色。USB 固件升级步骤同样见包内 `INSTALL.md`。
 
 ## 源码与构建
 
@@ -135,7 +137,7 @@ python3 tools/release/package.py build --out target/release-local \
 
 v0.7.0 按录音时长分配语音内存，分块播放 WAV 和保存相机 JPEG，并调整 Wi-Fi 与经典蓝牙同时工作时的片内内存使用。两轮 S31 外放长句的测量条件和结果见 [v0.7.0 发布说明](tools/release/notes/v0.7.0.md)。
 
-团子行为由固件内的 Rust 运行时提供。`cargo fw` 构建 EmbedTS ABI 3 固件。五个内置应用随主镜像交付，保留原应用 ID 和数据目录。
+团子行为由固件内的 Rust 运行时提供。`cargo fw` 构建 EmbedTS ABI 4 固件。五个内置应用随主镜像交付，保留原应用 ID 和数据目录。
 
 [EmbedTypescript](https://github.com/umbrella22/EmbedTypescript) 维护 Rust 构建器、SDK 和更多 TypeScript 应用。构建器生成 **EmbedTS Application（`.etapp`）**，可经 USB 更新和运行。构建、格式与兼容性见 [EmbedTS 接入](firmware/os/EMBEDTS.md)。
 

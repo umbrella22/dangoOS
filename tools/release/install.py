@@ -39,6 +39,8 @@ def validate_bundle(root):
     require(manifest.get("chip") == "esp32s31" and manifest.get("flash_bytes") == 16 * 1024 * 1024
             and manifest.get("layout") == "S31ONE03",
             "unsupported device or storage layout")
+    require(manifest.get("application", {}).get("abi") == 4
+            and set(manifest.get("images", {})) == {"main", "full"}, "expected ABI 4 main/full release")
     tag = manifest.get("tag", "")
     require(re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag)
             and tag == "v" + manifest.get("version", ""), "invalid release version")
@@ -69,6 +71,8 @@ def validate_bundle(root):
         directory = root / "dango-skin" / identity
         metadata = json.loads((directory / "skin.json").read_bytes())
         binary = (directory / "fox.bin").read_bytes()
+        require(len(binary) >= 36 and binary[:16] == b"MSKIN01\0\x04\0\0\0\x60\x01\x50\x01"
+                and binary[18:20] == b"\x19\0", "expected v4 skin with 25 poses")
         require(metadata["id"] == identity and metadata["name"] == skin["name"]
                 and metadata["version"] == skin["version"] and metadata["schema_version"] == 1
                 and metadata["canvas"] == [352, 336]
@@ -148,8 +152,9 @@ def install_skins(console, device, root, catalog, format_nand=False):
 
 
 def install_resources(console, device, root, manifest, format_nand=False, update_apps=False):
-    # Check firmware compatibility before writing any package. A first upgrade
-    # from embedded fonts installs firmware first, then resources, then restarts.
+    # The font pin alone cannot distinguish an ABI 3 firmware with the same fonts.
+    require(device.command("ts-capabilities snake display") == "@ok ts-capabilities 4 display=1",
+            "expected ABI 4 firmware; install firmware before resources")
     fonts = manifest.get("ui_fonts")
     if fonts is not None:
         fields = console.response_fields(device.command("fonts-status"))

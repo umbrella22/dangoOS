@@ -72,16 +72,35 @@ pub(super) fn output<T>(result: Result<T, i32>) -> Result<T, HostError> {
     result.map_err(|code| HostError::new(code, "service rejected output request"))
 }
 
-fn storage_path(root: &str, value: &Value) -> Result<String, HostError> {
+// The VFS normalizes `..` across mount boundaries. Reject it before joining,
+// on *both* sides of a rename. Only the host selects the package directory.
+fn storage_path(
+    root: &str,
+    assets: Option<&str>,
+    value: &Value,
+    read_only: bool,
+) -> Result<String, HostError> {
     let path = text(value)?;
-    if path.contains('\0') {
-        return Err(invalid("file path contains NUL"));
+    let (base, relative) = match path.strip_prefix("asset:") {
+        Some(name) if read_only => (
+            assets.ok_or_else(|| invalid("package assets unavailable"))?,
+            name,
+        ),
+        Some(_) => return Err(invalid("package assets are read-only")),
+        None => (root, path),
+    };
+    if relative.is_empty()
+        || relative.starts_with('/')
+        || relative.contains(['\0', '\\', ':'])
+        || relative.split('/').any(|part| part == "..")
+    {
+        return Err(invalid("expected a relative application path"));
     }
-    Ok(if path.starts_with('/') {
-        path.into()
-    } else {
-        format!("{root}/{path}")
-    })
+    // Never let a mutating operation address the data directory itself.
+    if !read_only && relative.split('/').all(|part| matches!(part, "" | ".")) {
+        return Err(invalid("expected a child of the data directory"));
+    }
+    Ok(format!("{base}/{relative}"))
 }
 fn stat_json(meta: fs::Metadata) -> Value {
     json!({"type":if meta.kind==fs::Kind::Dir {"dir"} else {"file"},"size":meta.size})
@@ -90,6 +109,7 @@ fn stat_json(meta: fs::Metadata) -> Value {
 pub(super) fn storage(
     vfs: &mut fs::Vfs,
     root: &str,
+    assets: Option<&str>,
     operation: &str,
     args: &str,
     reply_bytes: usize,
@@ -102,7 +122,16 @@ pub(super) fn storage(
             _ => 1,
         },
     )?;
-    let path = storage_path(root, &a[0])?;
+    let read_only = matches!(
+        operation,
+        "storage.exists" | "storage.stat" | "storage.list" | "storage.read_text"
+    );
+    let path = storage_path(root, assets, &a[0], read_only)?;
+    let destination = if operation == "storage.rename" {
+        Some(storage_path(root, None, &a[1], false)?)
+    } else {
+        None
+    };
     let result = (|| -> Result<String, fs::Errno> {
         let value = match operation {
             "storage.exists" => match vfs.stat(&path) {
@@ -161,8 +190,7 @@ pub(super) fn storage(
                 Value::Null
             }
             "storage.rename" => {
-                let to = storage_path(root, &a[1]).map_err(|_| fs::Errno::INVAL)?;
-                vfs.rename(&path, &to)?;
+                vfs.rename(&path, destination.as_deref().ok_or(fs::Errno::INVAL)?)?;
                 Value::Null
             }
             _ => return Err(fs::Errno::INVAL),
@@ -240,14 +268,14 @@ mod tests {
         storage(
             vfs,
             "/data/appdata/test",
+            Some("/data/apps/test"),
             operation,
             &args.to_string(),
             limit,
         )
     }
 
-    #[test]
-    fn storage_preserves_unicode_and_nul_content_and_enforces_reply_size() {
+    fn storage_disk() -> fs::Vfs {
         let mut vfs = fs::Vfs::new();
         vfs.mount(
             "data",
@@ -259,6 +287,39 @@ mod tests {
             .0,
         );
         vfs.create_dir_all("/data/appdata/test").unwrap();
+        vfs
+    }
+    #[test]
+    fn data_is_private_and_asset_paths_are_read_only() {
+        let mut v = storage_disk();
+        v.create_dir_all("/data/apps/test").unwrap();
+        v.write_file("/data/apps/test/sample", b"asset").unwrap();
+        v.write_file("/data/appdata/test/source", b"save").unwrap();
+        assert_eq!(
+            storage_call(&mut v, "storage.read_text", json!(["asset:sample"]), 128).unwrap(),
+            "\"asset\""
+        );
+        for path in [
+            "/data/settings/foo",
+            "../other",
+            "dir//../x",
+            "asset:../foo",
+            "asset:/etc",
+            "x\\y",
+        ] {
+            assert!(storage_call(&mut v, "storage.exists", json!([path]), 128).is_err());
+        }
+        for path in ["/other", "../outside", "asset:sample", "./.", ""] {
+            assert!(storage_call(&mut v, "storage.write_text", json!([path, "bad"]), 128).is_err());
+            assert!(storage_call(&mut v, "storage.rename", json!(["source", path]), 128).is_err());
+            assert!(storage_call(&mut v, "storage.rename", json!([path, "target"]), 128).is_err());
+        }
+        assert_eq!(v.read_file("/data/appdata/test/source").unwrap(), b"save");
+        assert_eq!(v.read_file("/data/apps/test/sample").unwrap(), b"asset");
+    }
+    #[test]
+    fn storage_preserves_unicode_and_nul_content_and_enforces_reply_size() {
+        let mut vfs = storage_disk();
         storage_call(
             &mut vfs,
             "storage.write_text",

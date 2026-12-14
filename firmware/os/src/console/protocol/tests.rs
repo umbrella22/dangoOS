@@ -637,9 +637,9 @@ fn push_commits_app_at_any_chunking() {
 
 #[test]
 fn invalid_native_upload_preserves_the_installed_package_and_app_data() {
-    let mut abi2 = b"DGTSAOT\0".to_vec();
-    for word in [2u32, 0, 4, 4, 0, 4, 0, 0x8067] {
-        abi2.extend(word.to_le_bytes());
+    let mut abi3 = b"DGTSAOT\0".to_vec();
+    for word in [3u32, 0, 4, 4, 0, 4, 0, 0x8067] {
+        abi3.extend(word.to_le_bytes());
     }
     for (extension, image, error) in [
         (
@@ -647,8 +647,8 @@ fn invalid_native_upload_preserves_the_installed_package_and_app_data() {
             b"malformed image".as_slice(),
             "invalid S31 App image",
         ),
-        ("etapp", abi2.as_slice(), "incompatible S31 App ABI"),
-        ("s31app", abi2.as_slice(), "bad entry"),
+        ("etapp", abi3.as_slice(), "incompatible S31 App ABI"),
+        ("s31app", abi3.as_slice(), "bad entry"),
     ] {
         let mut v = vfs();
         let mut session = Session::new();
@@ -693,10 +693,7 @@ fn bytecode_upload_is_rejected_before_replacing_an_installed_app() {
     upload.extend(file_cmd("main.etb", b"EMBEDTS\0"));
     upload.extend_from_slice(b"@mosaico commit hello run\n");
     let effects = run(&mut v, &mut session, &upload, 7);
-    assert!(replies(&effects)
-        .last()
-        .unwrap()
-        .contains("Rebuild the TypeScript source as .etapp"));
+    assert!(replies(&effects).last().unwrap().contains("bad entry"));
     assert!(!effects
         .iter()
         .any(|effect| matches!(effect, Effect::Reload { .. })));
@@ -936,5 +933,51 @@ fn production_protocol_rejects_removed_debug_commands() {
                 "{command}: {effects:?}"
             );
         }
+    }
+}
+
+#[test]
+fn eeg_upload_validates_inner_recording_before_atomic_replacement() {
+    use eeg_dsp::{
+        ads1299::FRAME_BYTES,
+        recording::{Header, Segment},
+    };
+    let mut v = vfs();
+    let mut session = Session::new();
+    let path = crate::services::eeg::NAND_PATH;
+    v.create_dir_all("/data/eeg").unwrap();
+    v.write_file(path, b"old").unwrap();
+    let mut raw = [0; FRAME_BYTES];
+    raw[0] = 0xc0;
+    let h = Header {
+        frames: 1,
+        first_frame: 0,
+        payload_crc32: crc32(&raw),
+        segment: Segment {
+            id: 9,
+            samples: 1,
+            start_us: 0,
+            end_us: 2000,
+        },
+    };
+    let mut bytes = h.encode().unwrap().to_vec();
+    bytes.extend_from_slice(&raw);
+    for good in [false, true] {
+        let mut input = bytes.clone();
+        if !good {
+            *input.last_mut().unwrap() ^= 1;
+        }
+        run(&mut v, &mut session, b"@mosaico eeg-begin\n", 7);
+        let effects = run(&mut v, &mut session, &file_cmd("replay.eeg", &input), 11);
+        assert_eq!(
+            replies(&effects).iter().any(|l| l.starts_with("@ok file")),
+            good
+        );
+        let effects = run(&mut v, &mut session, b"@mosaico eeg-commit\n", 9);
+        assert_eq!(replies(&effects)[0].starts_with("@ok"), good);
+        assert_eq!(
+            v.read_file(path).unwrap(),
+            if good { bytes.as_slice() } else { &b"old"[..] }
+        );
     }
 }

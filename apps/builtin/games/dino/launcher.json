@@ -1,6 +1,12 @@
 {
   "schema_version": 1,
   "id": "dino",
+  "requires": {
+    "app.rgb_arg": 1,
+    "app.string_arg": 1,
+    "hardware.button": 1,
+    "input.wait": 1
+  },
   "entry": "scripts/main.ts",
   "display_name": "Dino",
   "icon": "assets/icon.jpg",

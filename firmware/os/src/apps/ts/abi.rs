@@ -78,22 +78,25 @@ pub struct Api {
     // Sleep and surface present share the one-in-flight wait slot.
     pub wait: unsafe extern "C" fn(*const c_void, u32, u32) -> i32,
     pub reply: unsafe extern "C" fn(*const c_void) -> i32,
-    // Async storage and View services share a reply slot.
+    // Async storage, input and View services share a reply slot.
     pub request_json: unsafe extern "C" fn(*const c_void, Bytes, Bytes) -> i32,
     pub request_view: unsafe extern "C" fn(*const c_void, Bytes) -> i32,
+    // kind: 0 touch, 1 motion. timeout_ms = 0 polls without waiting.
+    pub request_input: unsafe extern "C" fn(*const c_void, u32, u32) -> i32,
     pub reply_service: unsafe extern "C" fn(*const c_void, *mut ServiceReply),
 }
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(size_of::<Api>() == 72);
+    assert!(size_of::<Api>() == 76);
     assert!(offset_of!(Api, surface) == 32);
     assert!(size_of::<Surface>() == 20);
     assert!(offset_of!(Api, wait) == 52);
     assert!(offset_of!(Api, request_json) == 60);
     assert!(offset_of!(Api, request_view) == 64);
-    assert!(offset_of!(Api, reply_service) == 68);
+    assert!(offset_of!(Api, request_input) == 68);
+    assert!(offset_of!(Api, reply_service) == 72);
 };
 
 pub type Entry = unsafe extern "C" fn(u32, *const Api, *mut *mut c_void) -> i32;

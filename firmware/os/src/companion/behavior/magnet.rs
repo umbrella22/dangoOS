@@ -20,6 +20,17 @@ pub struct MagReading {
     pub magnitude_ut: f32,
 }
 
+/// Strongest state wins when both BMM150s see the same magnet. The explicit
+/// values also define hardwareSnapshot().magnet_state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum MagnetState {
+    #[default]
+    Away = 0,
+    Near = 1,
+    Contact = 2,
+}
+
 /// Baseline-relative magnetic classifier.
 ///
 /// This is a provisional single-axis-pair classifier, **not** the two-sensor
@@ -36,8 +47,7 @@ pub struct MagneticClassifier {
     window: [f32; MAG_CAL_SAMPLES],
     window_len: usize,
     rejections: u16,
-    approaching: bool,
-    contacted: bool,
+    state: MagnetState,
     contact_votes: u8,
     release_votes: u8,
     prev_xy: Option<[f32; 2]>,
@@ -52,11 +62,19 @@ pub struct MagneticClassifier {
 /// approach/direction events because contact/release are vote-confirmed edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MagneticEvent {
-    Approach { confidence: u8 },
+    Approach {
+        confidence: u8,
+    },
     Contact,
     Release,
-    Orbit { confidence: u8 },
-    Edge { confidence: u8 },
+    /// Retreat without contact; clears presence but causes no release reaction.
+    Withdraw,
+    Orbit {
+        confidence: u8,
+    },
+    Edge {
+        confidence: u8,
+    },
 }
 
 // Provisional H1.2 thresholds. RFC 0004 section 4.6 does not specify numeric
@@ -64,6 +82,7 @@ pub enum MagneticEvent {
 const MAG_APPROACH_DELTA_UT: f32 = 25.0;
 const MAG_CONTACT_DELTA_UT: f32 = 80.0;
 const MAG_RELEASE_DELTA_UT: f32 = 35.0;
+const MAG_WITHDRAW_DELTA_UT: f32 = 15.0;
 const MAG_BASELINE_TRACK_DELTA_UT: f32 = 15.0;
 const MAG_BASELINE_ALPHA: f32 = 0.02;
 const MAG_CONTACT_VOTES: u8 = 2;
@@ -94,8 +113,7 @@ impl MagneticClassifier {
             window: [0.0; MAG_CAL_SAMPLES],
             window_len: 0,
             rejections: 0,
-            approaching: false,
-            contacted: false,
+            state: MagnetState::Away,
             contact_votes: 0,
             release_votes: 0,
             prev_xy: None,
@@ -105,6 +123,10 @@ impl MagneticClassifier {
             last_orbit_ms: 0,
             last_edge_ms: 0,
         }
+    }
+
+    pub fn state(&self) -> MagnetState {
+        self.state
     }
 
     pub fn baseline_ut(&self) -> f32 {
@@ -174,54 +196,56 @@ impl MagneticClassifier {
         let delta = sample.magnitude_ut - self.baseline_ut;
         let mut event = None;
 
-        if delta > MAG_APPROACH_DELTA_UT {
-            self.release_votes = 0;
-            if !self.contacted {
-                if delta > MAG_CONTACT_DELTA_UT {
-                    self.contact_votes = self.contact_votes.saturating_add(1);
-                    if self.contact_votes >= MAG_CONTACT_VOTES {
-                        self.contacted = true;
-                        self.approaching = false;
-                        self.contact_votes = 0;
-                        event = Some(MagneticEvent::Contact);
-                    }
-                } else {
-                    self.contact_votes = 0;
-                    if !self.approaching {
-                        let confidence = delta_confidence(delta, MAG_APPROACH_DELTA_UT);
-                        if confidence >= MAG_CONFIDENCE_MIN {
-                            self.approaching = true;
-                            event = Some(MagneticEvent::Approach { confidence });
-                        }
-                    }
-                }
-            }
-        } else {
-            self.contact_votes = 0;
-            if self.contacted {
-                self.release_votes = self.release_votes.saturating_add(1);
-                if self.release_votes >= MAG_RELEASE_VOTES && delta < MAG_RELEASE_DELTA_UT {
-                    self.contacted = false;
-                    self.approaching = false;
+        if self.state == MagnetState::Contact {
+            // Contact has its own hysteresis, independent of the approach gate.
+            if delta < MAG_RELEASE_DELTA_UT {
+                self.release_votes += 1;
+                if self.release_votes >= MAG_RELEASE_VOTES {
+                    // A released magnet can still be nearby. Do not report
+                    // another approach on the next identical sample.
+                    self.state = if delta > MAG_APPROACH_DELTA_UT {
+                        MagnetState::Near
+                    } else {
+                        MagnetState::Away
+                    };
                     self.release_votes = 0;
                     event = Some(MagneticEvent::Release);
                 }
             } else {
                 self.release_votes = 0;
-                if self.approaching && delta < MAG_RELEASE_DELTA_UT {
-                    self.approaching = false;
+            }
+        } else if delta > MAG_CONTACT_DELTA_UT {
+            self.contact_votes += 1;
+            if self.contact_votes >= MAG_CONTACT_VOTES {
+                self.state = MagnetState::Contact;
+                self.contact_votes = 0;
+                event = Some(MagneticEvent::Contact);
+            }
+        } else {
+            self.contact_votes = 0;
+            if self.state == MagnetState::Near && delta < MAG_WITHDRAW_DELTA_UT {
+                self.state = MagnetState::Away;
+                event = Some(MagneticEvent::Withdraw);
+            } else if self.state == MagnetState::Away && delta > MAG_APPROACH_DELTA_UT {
+                let confidence = delta_confidence(delta, MAG_APPROACH_DELTA_UT);
+                if confidence >= MAG_CONFIDENCE_MIN {
+                    self.state = MagnetState::Near;
+                    event = Some(MagneticEvent::Approach { confidence });
                 }
             }
-
-            // Track the ambient field only while no magnet is near.
-            if delta.abs() < MAG_BASELINE_TRACK_DELTA_UT {
-                self.baseline_ut += (sample.magnitude_ut - self.baseline_ut) * MAG_BASELINE_ALPHA;
+            if self.state == MagnetState::Away && delta.abs() < MAG_BASELINE_TRACK_DELTA_UT {
+                self.baseline_ut += delta * MAG_BASELINE_ALPHA;
             }
         }
 
         // Orbit and edge-change need the field to be clearly above ambient.
         if event.is_none() && delta > MAG_APPROACH_DELTA_UT {
             event = self.direction_event(sample, now_ms);
+            if self.state != MagnetState::Contact
+                && matches!(event, Some(MagneticEvent::Orbit { .. }))
+            {
+                self.state = MagnetState::Near;
+            }
         }
 
         self.prev_xy = Some([sample.x_ut, sample.y_ut]);
@@ -356,6 +380,33 @@ mod tests {
         assert!(events.contains(&MagneticEvent::Release));
     }
 
+    #[test]
+    fn approach_retreat_is_not_a_contact_release() {
+        let mut c = MagneticClassifier::new();
+        let mut t = 0;
+        feed(&mut c, &[550.; MAG_CAL_SAMPLES], &mut t);
+        let events = feed(
+            &mut c,
+            &[600., 570., 575., 550., 550., 550., 550., 550.],
+            &mut t,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [MagneticEvent::Approach { .. }, MagneticEvent::Withdraw]
+        ));
+        assert_eq!(c.state(), MagnetState::Away);
+        assert_eq!(
+            feed(&mut c, &[640., 640.], &mut t),
+            [MagneticEvent::Contact]
+        );
+        assert!(feed(&mut c, &[580., 580., 585., 580., 580.], &mut t).is_empty());
+        assert_eq!(feed(&mut c, &[580.], &mut t), [MagneticEvent::Release]);
+        assert_eq!(c.state(), MagnetState::Near);
+        assert_eq!(
+            feed(&mut c, &[580., 550.], &mut t),
+            [MagneticEvent::Withdraw]
+        );
+    }
     #[test]
     fn a_module_magnet_is_absorbed_by_recalibration() {
         let mut classifier = MagneticClassifier::new();

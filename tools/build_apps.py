@@ -40,14 +40,14 @@ def build(source, output, *, app=None, embedts="embedts", sdk, offline=False, ch
             subprocess.run(cmd, check=True)
             built = json.loads((staged / "build-report.json").read_bytes())
             (record,) = built["applications"]
-            if built["toolchain"]["version"] != "0.4.0" or built["sdk"]["version"] != "0.4.0" or built["sdk"]["s31"]["abi"] != 3:
-                raise ValueError("factory apps require the EmbedTS 0.4.0 builder and SDK")
+            if built["toolchain"]["version"] != "0.5.0" or built["sdk"]["version"] != "0.5.0" or built["sdk"]["s31"]["abi"] != 4:
+                raise ValueError("factory apps require the EmbedTS 0.5.0 builder and SDK")
             entry = Path(record["entry"])
             if entry.is_absolute() or ".." in entry.parts or entry.suffix != ".etapp" or record["id"] != identity:
                 raise ValueError(f"invalid EmbedTS build report: {folder}")
             package = staged / identity
             binary = (package / entry).read_bytes()
-            if (not binary.startswith(b"DGTSAOT\0\x03\0\0\0")
+            if (not binary.startswith(b"DGTSAOT\0\x04\0\0\0")
                     or record["bytes"] != len(binary)
                     or record["sha256"] != hashlib.sha256(binary).hexdigest()):
                 raise ValueError(f"invalid EmbedTS image or build receipt: {folder}")
@@ -59,7 +59,7 @@ def build(source, output, *, app=None, embedts="embedts", sdk, offline=False, ch
             package.rename(destination)
             report.append({**record, "source": relative.as_posix()})
         (packages / "build-report.json").write_text(
-            json.dumps({"engine": "embedts", "abi": 3, "applications": report}, indent=2) + "\n"
+            json.dumps({"engine": "embedts", "abi": 4, "applications": report}, indent=2) + "\n"
         )
         os.rename(packages, output)
 
@@ -70,7 +70,7 @@ if __name__ == "__main__":
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--source", type=Path, default=SOURCE)
     selection.add_argument("--app", type=Path, help="build a single application")
-    parser.add_argument("--embedts", default="embedts", help="path to the EmbedTS 0.4.0 builder")
+    parser.add_argument("--embedts", default="embedts", help="path to the EmbedTS 0.5.0 builder")
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--check", action="store_true", help="verify the build matches checked-in .etapp files")

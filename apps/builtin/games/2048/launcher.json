@@ -1,6 +1,10 @@
 {
   "schema_version": 1,
   "id": "2048",
+  "requires": {
+    "audio.tone": 1,
+    "input.wait": 1
+  },
   "entry": "scripts/main.ts",
   "display_name": "2048",
   "args": {

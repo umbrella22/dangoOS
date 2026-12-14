@@ -67,6 +67,10 @@ pub enum Effect {
     Reboot,
     /// Reload the persisted skin selection on the UI task.
     SkinsChanged,
+    EegStatus {
+        last: bool,
+    },
+    EegNavigate(crate::services::eeg::Navigation),
     BootStatus,
     Recovery,
     /// Read-only device discovery, executed after releasing the VFS lock.
@@ -91,6 +95,7 @@ enum UploadKind {
     App,
     Skin,
     Photo,
+    Eeg,
     Fonts,
     VoiceConfig,
     VoiceFont,
@@ -104,6 +109,7 @@ struct Upload {
     crc: u32,
     want: u32,
     failed: Option<Errno>,
+    eeg: Option<alloc::boxed::Box<eeg_dsp::recording::Check>>,
 }
 
 /// One connection's protocol state.

@@ -70,6 +70,9 @@ impl Release {
         {
             return Err("release hardware");
         }
+        if application["abi"] != crate::apps::ts::image::ABI_VERSION {
+            return Err("release application ABI");
+        }
         if value["layout"] != LAYOUT {
             return Err("release partition layout");
         }
@@ -179,10 +182,9 @@ mod tests {
     use super::*;
     fn metadata() -> serde_json::Value {
         serde_json::json!({"schema":2,"project":"dangoOS","chip":"esp32s31","layout":LAYOUT,
-        "version":"0.10.0","tag":"v0.10.0","application":{"project":"mosaico-s31","version":"0.10.0","bytes":4096,"sha256":"ab".repeat(32)},
+        "version":"0.10.0","tag":"v0.10.0","application":{"abi":4,"project":"mosaico-s31","version":"0.10.0","bytes":4096,"sha256":"ab".repeat(32)},
         "images":{
-          "main":{"file":"dangoOS-v0.10.0-esp32s31-main.bin","bytes":4096,"sha256":"ab".repeat(32)},
-          "embedts":{"file":"dangoOS-v0.10.0-esp32s31-embedts-main.bin","project":"mosaico-s31","version":"0.10.0","bytes":4096,"sha256":"cd".repeat(32)}
+          "main":{"file":"dangoOS-v0.10.0-esp32s31-main.bin","bytes":4096,"sha256":"ab".repeat(32)}
         }})
     }
     #[test]
@@ -193,6 +195,11 @@ mod tests {
         assert!(release.newer_than("0.2.9").unwrap());
         assert!(!release.newer_than("1.0.0").unwrap());
         assert_eq!(release.sha256, [0xab; 32]);
+        for abi in [serde_json::Value::Null, 3.into()] {
+            let mut old = metadata();
+            old["application"]["abi"] = abi;
+            assert!(Release::parse(&serde_json::to_vec(&old).unwrap(), &url).is_err());
+        }
         assert!(release
             .image
             .path

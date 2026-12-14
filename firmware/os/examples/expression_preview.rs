@@ -1,5 +1,7 @@
 //! Render every packaged expression with the production animator and decoder.
 //! cargo run -p os --example expression_preview -- SKIN_ROOT OUTPUT [SKIN_ID]
+mod support;
+
 use os::companion::render::{skin::Skin, FoxAnimator, FoxInput, FoxPose, FoxRenderer, H, W};
 use std::{
     fs,
@@ -52,14 +54,12 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     let root = Path::new(args.get(1).expect("skin root"));
     let output = Path::new(args.get(2).expect("output directory"));
-    let ids = ["default", "eclipse", "normal", "black-blue"];
-    for id in ids {
-        if args
-            .get(3)
-            .is_some_and(|selected| !selected.starts_with("--") && selected != id)
-        {
-            continue;
-        }
+    let mut ids = support::skin_ids(root);
+    if let Some(selected) = args.get(3).filter(|id| !id.starts_with("--")) {
+        ids.retain(|id| id == selected);
+        assert!(!ids.is_empty(), "unknown skin: {selected}");
+    }
+    for id in &ids {
         let skin = Skin::parse(fs::read(root.join(id).join("fox.bin")).unwrap()).unwrap();
         let out = output.join(id);
         fs::create_dir_all(&out).unwrap();

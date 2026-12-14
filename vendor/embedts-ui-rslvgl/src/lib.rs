@@ -91,7 +91,7 @@ impl Adapter {
         }
     }
 
-    /// Execute a binary ABI 3 View request. PollActions returns click indices
+    /// Execute a binary ABI 4 View request. PollActions returns click indices
     /// in arrival order. Successful Mount and Render return an empty reply.
     pub fn request(&mut self, bytes: &[u8]) -> Result<Vec<u8>> {
         match Request::decode(bytes)? {
@@ -169,6 +169,12 @@ impl Adapter {
                     }
                 }
             }
+        }
+        // TreeSource reads LVGL's cached coordinates. Finish this render's
+        // layout before exposing a new revision to observers.
+        #[cfg(feature = "escope")]
+        unsafe {
+            lv::lv_obj_update_layout(self.root.as_ptr());
         }
         self.changed();
         Ok(())

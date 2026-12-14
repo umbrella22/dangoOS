@@ -152,7 +152,8 @@ const fn style(expression: Expression) -> Style {
             Alternate { period_ms: 700 },
             0.9,
         ),
-        Confused => (
+        Charging => (Rgb::new(40, 255, 140), Rgb::OFF, breathe(1400, 0.3), 0.6),
+        Confused | Annoyed => (
             Rgb::new(160, 60, 255),
             Rgb::new(20, 60, 60),
             Wobble { period_ms: 1100 },

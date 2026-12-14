@@ -18,6 +18,7 @@ use core::ops::Range;
 use super::encode_rgb565;
 use super::scene::ArticulatedLayer;
 use crate::companion::render::math::{cos, round, sin, PI};
+use crate::platform::runtime::memory::PixelMemory;
 use {
     crate::companion::render::scene::Layer, crate::companion::render::scene::Scene,
     crate::companion::render::scene::Warp,
@@ -311,7 +312,7 @@ fn warp_rotated<const BIG_ENDIAN: bool>(
     raster_bounds(left..right, top..bottom)
 }
 
-/// Stamp a legacy image directly into its destination, skipping transparent runs.
+/// Stamp the built-in RLE placeholder directly into its destination, skipping transparent runs.
 fn stamp_rle(buf: &mut [u8], stride: usize, rows: usize, img: &Img, skin: &Skin, x0: i32, y0: i32) {
     let rle = &skin.blob()[img.off as usize..img.off as usize + img.len as usize];
     let w = img.w as i32;
@@ -369,9 +370,21 @@ fn stamp_indices(buf: &mut [u8], pixels: &[u8], img: &Img, x0: i32, y0: i32, beh
     }
 }
 
+// Each v4 package has a single immutable body. Keep only the unmodified
+// indices, never a previously shifted, blinked or articulated composition.
+// Failed allocation is remembered for this run of articulated frames.
+enum RigBody {
+    Cold,
+    Unavailable,
+    Ready(PixelMemory),
+}
+
 /// Composes scenes into RGB565 canvases.
 pub struct FoxRenderer {
     idx: Vec<u8>,
+    rig_body: RigBody,
+    #[cfg(test)]
+    body_hits: u32,
     scratch: Vec<u8>,
     visible: DirtyRect,
     signature: u64,
@@ -384,6 +397,9 @@ impl FoxRenderer {
     pub fn new() -> Self {
         Self {
             idx: vec![0; PIXELS],
+            rig_body: RigBody::Cold,
+            #[cfg(test)]
+            body_hits: 0,
             scratch: Vec::new(),
             visible: DirtyRect::EMPTY,
             signature: 0,
@@ -409,10 +425,22 @@ impl FoxRenderer {
         self.skin = Some(Rc::clone(&scene.skin));
         let pose = scene.skin.pose(scene.pose);
         let base = scene.rig.map_or(pose.base, |rig| rig.body);
-        if scene.skin.indexed_zlib() {
-            // Base poses are validated opaque and canvas-sized: inflate
-            // directly into the composition buffer, with no second canvas.
+        if !same_skin || scene.rig.is_none() {
+            self.rig_body = RigBody::Cold;
+        }
+        if let RigBody::Ready(body) = &self.rig_body {
+            self.idx.copy_from_slice(body.as_bytes());
+            #[cfg(test)]
+            {
+                self.body_hits += 1;
+            }
+        } else if scene.skin.indexed_zlib() {
             scene.skin.decode_indexed(&base, &mut self.idx);
+            if scene.rig.is_some() && matches!(self.rig_body, RigBody::Cold) {
+                // Never spend internal RAM on this optional 352 x 336 cache.
+                self.rig_body = PixelMemory::try_from_slice(&self.idx, true)
+                    .map_or(RigBody::Unavailable, RigBody::Ready);
+            }
         } else {
             stamp_rle(&mut self.idx, W, H, &base, &scene.skin, 0, 0);
         }
@@ -441,8 +469,8 @@ impl FoxRenderer {
                     self.idx[(H - dy) * W..].fill(background);
                 }
             }
-            for ear in rig.ears.iter().flatten() {
-                self.articulated_into_idx(*ear, &scene.skin, true);
+            for ear in rig.ears {
+                self.articulated_into_idx(ear, &scene.skin, true);
             }
         }
         for l in scene.under.iter() {
@@ -792,6 +820,40 @@ mod tests {
     }
 
     #[test]
+    fn animated_body_cache_matches_fresh_decode_and_resets_on_skin_change() {
+        use crate::companion::render::{FoxAnimator, FoxInput, FoxPose};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/skins");
+        let mut cached = FoxRenderer::new();
+        let mut fresh = FoxRenderer::new();
+        let mut input = FoxInput::REST;
+        input.balance.active = true;
+        for id in ["default", "eclipse", "normal", "black-blue", "gemini"] {
+            let skin = Skin::parse(std::fs::read(root.join(id).join("fox.bin")).unwrap()).unwrap();
+            let mut animator = FoxAnimator::with_skin(FoxPose::Idle, skin);
+            let hits = cached.body_hits;
+            let count = if id == "gemini" { 50 } else { 6 };
+            for frame in 0..count {
+                input.look_x = if frame == 2 { 6. } else { 0. };
+                input.balance.grip = if frame == 3 { 0.8 } else { 0. };
+                let scene = animator.scene(input);
+                assert!(scene.rig.is_some());
+                cached.compose(&scene);
+                // Simulate unavailable PSRAM: skip caching, inflate each body.
+                fresh.skin = Some(Rc::clone(&scene.skin));
+                fresh.rig_body = RigBody::Unavailable;
+                fresh.compose(&scene);
+                assert!(matches!(fresh.rig_body, RigBody::Unavailable));
+                assert!(fresh.idx == cached.idx, "{id} frame {frame}");
+                assert_eq!(fresh.visible, cached.visible);
+                animator.advance(40);
+            }
+            assert_eq!(cached.body_hits - hits, count - 1, "{id}");
+        }
+        cached.compose(&Scene::still(FoxPose::Idle));
+        assert!(matches!(cached.rig_body, RigBody::Cold));
+    }
+
+    #[test]
     fn wire_pixels_match_native_across_articulation_rotation_and_skin_changes() {
         use crate::companion::render::{FoxAnimator, FoxInput, FoxPose, VIEW_PIXELS};
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/skins");
@@ -799,7 +861,14 @@ mod tests {
         let mut wire = FoxRenderer::new();
         let mut actual = vec![0; VIEW_PIXELS];
         let mut expected = vec![0; VIEW_PIXELS];
-        for name in ["eclipse", "normal", "black-blue", "eclipse"] {
+        for name in [
+            "default",
+            "eclipse",
+            "normal",
+            "black-blue",
+            "gemini",
+            "default",
+        ] {
             let skin =
                 Skin::parse(std::fs::read(root.join(name).join("fox.bin")).unwrap()).unwrap();
             let mut animator = FoxAnimator::new(FoxPose::Idle);
@@ -808,7 +877,9 @@ mod tests {
                 animator.set_pose(pose);
                 for (step, angle) in [(33, 0.0), (71, 90.0), (193, 180.0), (53, 270.0)] {
                     animator.advance(step);
-                    let mut scene = animator.scene(FoxInput::REST);
+                    let mut input = FoxInput::REST;
+                    input.balance.active = true;
+                    let mut scene = animator.scene(input);
                     scene.warp.angle_deg = angle;
                     actual.fill(0xabcd);
                     expected.fill(0x1234);

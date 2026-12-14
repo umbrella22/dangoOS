@@ -11,12 +11,9 @@ use {
 };
 
 pub const MAGIC: &[u8; 8] = b"MSKIN01\0";
+pub const VERSION: u32 = 4;
 pub const HEADER: usize = 36;
 pub const MAX_BYTES: usize = 1024 * 1024;
-/// A legacy whole-package wrapper retains the original format's decoded
-/// resource limit. Version 2 leaves inactive images compressed in memory.
-pub const MAX_DECODED_BYTES: usize = MAX_BYTES;
-const COMPRESSED_MAGIC: &[u8; 8] = b"MSKINZ1\0";
 pub const POSES: usize = 25;
 pub const GROUPS: usize = 11;
 
@@ -31,14 +28,8 @@ pub struct RigHand {
 pub struct BalanceRig {
     pub body: Img,
     pub hands: [RigHand; 2],
-    /// v4: effort, dizzy, weary, startled; transparent face patches.
-    /// v3 retains its release and landing faces in the middle slots.
+    /// Effort, dizzy, weary, startled; transparent face patches.
     pub faces: [Img; 4],
-    pub articulation: Option<RigArticulation>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct RigArticulation {
     pub ears: [RigHand; 2],
     pub blink: Img,
 }
@@ -52,7 +43,6 @@ fn new_decompressor() -> DecompressorOxide {
 }
 
 /// Validation reuses the decoder and its largest output buffer across layers.
-/// Legacy RLE packages need neither allocation.
 #[derive(Default)]
 struct SkinDecoder {
     state: Option<Box<DecompressorOxide>>,
@@ -122,8 +112,7 @@ struct Package {
     poses: Vec<OwnedPose>,
     bytes: Vec<u8>,
     blob_start: usize,
-    indexed_zlib: bool,
-    balance: Option<BalanceRig>,
+    balance: BalanceRig,
 }
 #[derive(Debug)]
 pub struct Skin {
@@ -131,7 +120,7 @@ pub struct Skin {
 }
 impl Skin {
     pub fn balance_rig(&self) -> Option<BalanceRig> {
-        self.package.as_ref().and_then(|p| p.balance)
+        self.package.as_ref().map(|p| p.balance)
     }
     pub(crate) fn same_resources(a: &Rc<Self>, b: &Rc<Self>) -> bool {
         Rc::ptr_eq(a, b) || (a.package.is_none() && b.package.is_none())
@@ -148,7 +137,7 @@ impl Skin {
             .map_or(data::BLOB, |p| &p.bytes[p.blob_start..])
     }
     pub(crate) fn indexed_zlib(&self) -> bool {
-        self.package.as_ref().is_some_and(|p| p.indexed_zlib)
+        self.package.is_some()
     }
     pub(crate) fn decode_indexed(&self, img: &Img, pixels: &mut [u8]) {
         let source = &self.blob()[img.off as usize..img.off as usize + img.len as usize];
@@ -168,10 +157,7 @@ impl Skin {
         let Some(package) = &self.package else {
             return (&data::PLACEHOLDER_POSE).into();
         };
-        let p = package
-            .poses
-            .get(pose as usize)
-            .unwrap_or_else(|| &package.poses[pose.legacy_fallback() as usize]);
+        let p = &package.poses[pose as usize];
         let g = &p.groups;
         PoseView {
             base: p.base,
@@ -186,38 +172,18 @@ impl Skin {
             spiral: [&g[8], &g[9], &g[10]],
         }
     }
-    pub fn parse(bytes: Vec<u8>) -> Result<Rc<Self>, String> {
-        if bytes.len() > MAX_BYTES {
+    // The settings catalog reads only this prefix. Selection still validates
+    // checksums, every layer and the complete rig before publishing a skin.
+    pub(crate) fn header(bytes: &[u8], size: usize) -> Result<(usize, usize, u32), String> {
+        if size > MAX_BYTES {
             return Err("skin transfer size".into());
         }
-        let mut decoder = SkinDecoder::default();
-        let bytes = if bytes.starts_with(COMPRESSED_MAGIC) {
-            if bytes.len() < 12 {
-                return Err("skin compressed header".into());
-            }
-            let size = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-            if !(HEADER..=MAX_DECODED_BYTES).contains(&size) {
-                return Err("skin decoded size".into());
-            }
-            let decoded = decoder
-                .decompress(&bytes[12..], size)
-                .map_err(|_| String::from("skin compressed data"))?;
-            if decoded.len() != size {
-                return Err("skin decoded length".into());
-            }
-            drop(bytes);
-            // The wrapper expands into the package we keep; image validation
-            // gets a fresh scratch buffer without copying the whole package.
-            core::mem::take(&mut decoder.output)
-        } else {
-            bytes
-        };
         if bytes.len() < HEADER || &bytes[..8] != MAGIC {
             return Err("skin binary magic/size".into());
         }
-        let mut r = Reader { b: &bytes, at: 8 };
+        let mut r = Reader { b: bytes, at: 8 };
         let version = r.u32()?;
-        if ![1, 2, 3, 4].contains(&version) || r.u16()? as usize != W || r.u16()? as usize != H {
+        if version != VERSION || r.u16()? as usize != W || r.u16()? as usize != H {
             return Err("skin binary version/canvas".into());
         }
         let colors = r.u16()? as usize;
@@ -226,28 +192,38 @@ impl Skin {
         let blob_len = r.u32()? as usize;
         let crc = r.u32()?;
         let reserved = r.u32()?;
+        if poses != POSES {
+            return Err("skin pose count".into());
+        }
         if colors == 0
             || colors > 255
-            || ![20, POSES].contains(&poses)
             || reserved != 0
             || meta > 65536
             || HEADER
                 .checked_add(meta)
                 .and_then(|n| n.checked_add(blob_len))
-                != Some(bytes.len())
+                != Some(size)
         {
             return Err("skin binary table/length".into());
         }
+        Ok((colors, meta, crc))
+    }
+    pub fn parse(bytes: Vec<u8>) -> Result<Rc<Self>, String> {
+        let (colors, meta, crc) = Self::header(&bytes, bytes.len())?;
         if crate::formats::crc32::crc32(&bytes[HEADER..]) != crc {
             return Err("skin binary checksum".into());
         }
         let end = HEADER + meta;
-        r.b = &bytes[..end];
+        let mut r = Reader {
+            b: &bytes[..end],
+            at: HEADER,
+        };
         let palette = (0..colors)
             .map(|_| r.u16())
             .collect::<Result<Vec<_>, _>>()?;
-        let mut table = Vec::with_capacity(poses);
-        for id in 0..poses {
+        let mut decoder = SkinDecoder::default();
+        let mut table = Vec::with_capacity(POSES);
+        for id in 0..POSES {
             if r.u16()? as usize != id {
                 return Err("skin missing/duplicate/out-of-order pose".into());
             }
@@ -273,92 +249,60 @@ impl Skin {
             {
                 return Err("skin base dimensions".into());
             }
-            validate_img(
-                &base,
-                &bytes[end..],
-                colors,
-                true,
-                version >= 2,
-                &mut decoder,
-            )?;
+            validate_img(&base, &bytes[end..], colors, true, &mut decoder)?;
             for img in groups.iter().flatten() {
-                validate_img(
-                    img,
-                    &bytes[end..],
-                    colors,
-                    false,
-                    version >= 2,
-                    &mut decoder,
-                )?;
+                validate_img(img, &bytes[end..], colors, false, &mut decoder)?;
             }
             table.push(OwnedPose { base, groups });
         }
-        // v3 appends one optional-motion rig after the unchanged pose table.
-        // Existing v1/v2 characters remain usable without articulated paws.
-        let balance = if version >= 3 {
-            let body = r.img()?;
-            if body.x != 0
-                || body.y != 0
-                || body.w as usize != W
-                || body.h as usize != H
-                || body.over_bg
-            {
-                return Err("skin balance body dimensions".into());
+        let body = r.img()?;
+        if body.x != 0
+            || body.y != 0
+            || body.w as usize != W
+            || body.h as usize != H
+            || body.over_bg
+        {
+            return Err("skin balance body dimensions".into());
+        }
+        validate_img(&body, &bytes[end..], colors, false, &mut decoder)?;
+        let hands = [
+            r.rig_part(&bytes[end..], colors, &mut decoder)?,
+            r.rig_part(&bytes[end..], colors, &mut decoder)?,
+        ];
+        let mut faces = [body; 4];
+        for face in &mut faces {
+            *face = r.img()?;
+            if face.over_bg {
+                return Err("skin balance face flags".into());
             }
-            validate_img(
-                &body,
-                &bytes[end..],
-                colors,
-                version == 3,
-                true,
-                &mut decoder,
-            )?;
-            let hands = [
-                r.rig_part(&bytes[end..], colors, &mut decoder)?,
-                r.rig_part(&bytes[end..], colors, &mut decoder)?,
-            ];
-            let mut faces = [body; 4];
-            for face in &mut faces {
-                *face = r.img()?;
-                if face.over_bg {
-                    return Err("skin balance face flags".into());
-                }
-                validate_img(face, &bytes[end..], colors, false, true, &mut decoder)?;
-            }
-            let articulation = if version == 4 {
-                let ears = [
-                    r.rig_part(&bytes[end..], colors, &mut decoder)?,
-                    r.rig_part(&bytes[end..], colors, &mut decoder)?,
-                ];
-                let blink = r.img()?;
-                if blink.over_bg {
-                    return Err("skin balance blink flags".into());
-                }
-                validate_img(&blink, &bytes[end..], colors, false, true, &mut decoder)?;
-                Some(RigArticulation { ears, blink })
-            } else {
-                None
-            };
-            Some(BalanceRig {
-                body,
-                hands,
-                faces,
-                articulation,
-            })
-        } else {
-            None
+            validate_img(face, &bytes[end..], colors, false, &mut decoder)?;
+        }
+        let ears = [
+            r.rig_part(&bytes[end..], colors, &mut decoder)?,
+            r.rig_part(&bytes[end..], colors, &mut decoder)?,
+        ];
+        let blink = r.img()?;
+        if blink.over_bg {
+            return Err("skin balance blink flags".into());
+        }
+        validate_img(&blink, &bytes[end..], colors, false, &mut decoder)?;
+        let balance = BalanceRig {
+            body,
+            hands,
+            faces,
+            ears,
+            blink,
         };
         if r.at != end {
             return Err("skin trailing metadata".into());
         }
-        // All metadata and RLE have been checked before the resource can exist.
+        // All metadata and compressed layers have been checked before the resource can exist.
         Ok(Rc::new(Self {
             package: Some(Package {
                 palette,
                 poses: table,
                 bytes,
                 blob_start: end,
-                indexed_zlib: version >= 2,
                 balance,
             }),
         }))
@@ -412,7 +356,6 @@ fn validate_img(
     blob: &[u8],
     colors: usize,
     opaque: bool,
-    indexed_zlib: bool,
     decoder: &mut SkinDecoder,
 ) -> Result<(), String> {
     if img.w == 0
@@ -427,48 +370,18 @@ fn validate_img(
     let start = img.off as usize;
     let end = start
         .checked_add(img.len as usize)
-        .ok_or("skin RLE offset overflow")?;
-    let b = blob.get(start..end).ok_or("skin RLE outside blob")?;
-    if indexed_zlib {
-        let size = img.w as usize * img.h as usize;
-        let pixels = decoder
-            .decompress(b, size)
-            .map_err(|_| String::from("skin indexed zlib data"))?;
-        if pixels.len() != size
-            || pixels
-                .iter()
-                .any(|&v| (v as usize >= colors && v != 255) || (opaque && v == 255))
-        {
-            return Err("skin indexed length/palette/opacity".into());
-        }
-        return Ok(());
-    }
-    if b.is_empty() || b.len() % 2 != 0 {
-        return Err("skin RLE length".into());
-    }
-    let mut x = 0;
-    let mut rows = 0;
-    for pair in b.chunks_exact(2) {
-        if pair[0] == 0
-            || (pair[1] as usize >= colors && pair[1] != 255)
-            || (opaque && pair[1] == 255)
-        {
-            return Err("skin RLE count/palette/opacity".into());
-        }
-        x += pair[0] as usize;
-        if x > img.w as usize {
-            return Err("skin RLE crosses row".into());
-        }
-        if x == img.w as usize {
-            x = 0;
-            rows += 1;
-        }
-        if rows > img.h as usize {
-            return Err("skin RLE excess rows".into());
-        }
-    }
-    if x != 0 || rows != img.h as usize {
-        return Err("skin RLE incomplete image".into());
+        .ok_or("skin image offset overflow")?;
+    let b = blob.get(start..end).ok_or("skin image outside blob")?;
+    let size = img.w as usize * img.h as usize;
+    let pixels = decoder
+        .decompress(b, size)
+        .map_err(|_| String::from("skin indexed zlib data"))?;
+    if pixels.len() != size
+        || pixels
+            .iter()
+            .any(|&v| (v as usize >= colors && v != 255) || (opaque && v == 255))
+    {
+        return Err("skin indexed length/palette/opacity".into());
     }
     Ok(())
 }
@@ -482,15 +395,14 @@ mod balance_tests {
     use super::*;
 
     #[test]
-    fn every_shipped_character_has_a_valid_rig_and_legacy_skins_still_load() {
-        for id in ["default", "eclipse", "normal", "black-blue"] {
+    fn every_shipped_character_has_a_valid_v4_rig() {
+        for id in ["default", "eclipse", "normal", "black-blue", "gemini"] {
             let path = alloc::format!(
                 "{}/../../resources/skins/{id}/fox.bin",
                 env!("CARGO_MANIFEST_DIR")
             );
             let skin = Skin::parse(std::fs::read(path).unwrap()).unwrap();
             let rig = skin.balance_rig().expect(id);
-            assert!(rig.articulation.is_some(), "{id}: articulated skin");
             assert_eq!((rig.body.w as usize, rig.body.h as usize), (W, H));
             for hand in rig.hands {
                 assert!(hand.img.w < 80 && hand.img.h < 80);
@@ -500,7 +412,8 @@ mod balance_tests {
                 assert!(pixels.iter().any(|&v| v != 255));
             }
         }
-        assert!(Skin::parse(fixture(0)).unwrap().balance_rig().is_none());
+        assert!(Skin::builtin().balance_rig().is_none());
+        assert!(Skin::parse(fixture(0)).unwrap().balance_rig().is_some());
     }
 
     #[test]
@@ -511,9 +424,7 @@ mod balance_tests {
         ))
         .to_vec();
         let meta = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
-        let version = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        let rig_bytes = if version == 4 { 216 } else { 148 };
-        let last_pivot = HEADER + meta - rig_bytes + 64;
+        let last_pivot = HEADER + meta - 216 + 64;
         bytes[last_pivot..last_pivot + 2].copy_from_slice(&u16::MAX.to_le_bytes());
         let crc = crate::formats::crc32::crc32(&bytes[HEADER..]);
         bytes[28..32].copy_from_slice(&crc.to_le_bytes());
@@ -521,7 +432,7 @@ mod balance_tests {
     }
 
     #[test]
-    fn articulated_skins_keep_v2_v3_readable_and_reject_invalid_extra_pivots() {
+    fn rejects_legacy_versions_and_invalid_extra_pivots() {
         let original = include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/skins/default/fox.bin"
@@ -535,23 +446,19 @@ mod balance_tests {
             fix_crc(&mut bad);
             assert!(Skin::parse(bad).unwrap_err().contains("hand pivot"));
         }
-        for version in [2u32, 3] {
-            let mut legacy = original.clone();
-            let colors = u16::from_le_bytes(legacy[16..18].try_into().unwrap()) as usize;
-            let base = legacy[HEADER + colors * 2 + 2..HEADER + colors * 2 + 22].to_vec();
-            // v3 required an opaque full-canvas body. Use the original idle
-            // body while removing the v4-only metadata; unused blob bytes are
-            // allowed in all three formats.
-            legacy[start..start + 20].copy_from_slice(&base);
-            let removed = if version == 2 { 216 } else { 68 };
-            legacy.drain(HEADER + meta - removed..HEADER + meta);
-            legacy[8..12].copy_from_slice(&version.to_le_bytes());
-            legacy[20..24].copy_from_slice(&((meta - removed) as u32).to_le_bytes());
-            fix_crc(&mut legacy);
-            let skin = Skin::parse(legacy).unwrap();
-            assert_eq!(skin.balance_rig().is_some(), version == 3);
-            assert!(skin.balance_rig().is_none_or(|r| r.articulation.is_none()));
-        }
+        let mut wrong = original.clone();
+        wrong[8..12].copy_from_slice(&(VERSION - 1).to_le_bytes());
+        assert_eq!(
+            Skin::parse(wrong).unwrap_err(),
+            "skin binary version/canvas"
+        );
+
+        // Independent rig gate: all 25 poses, but no articulation metadata.
+        let mut missing = original;
+        missing.drain(start..start + 216);
+        missing[20..24].copy_from_slice(&((meta - 216) as u32).to_le_bytes());
+        fix_crc(&mut missing);
+        assert!(Skin::parse(missing).is_err());
     }
 
     #[test]
@@ -675,7 +582,7 @@ impl Reader<'_> {
         {
             return Err("skin balance hand pivot".into());
         }
-        validate_img(&img, blob, colors, false, true, decoder)?;
+        validate_img(&img, blob, colors, false, decoder)?;
         Ok(RigHand { img, pivot })
     }
     fn take<const N: usize>(&mut self) -> Result<[u8; N], String> {
@@ -732,8 +639,6 @@ pub(crate) fn reference() -> Rc<Skin> {
 pub(crate) fn fixture(xor: u16) -> Vec<u8> {
     fixture_with(xor, |_, _| {})
 }
-// Keep v1 conversion independent of future artwork detail. Its decoded RLE
-// budget is still 1 MiB, whereas current v4 art is stored per-image as zlib.
 #[cfg(test)]
 fn legacy_reference() -> Rc<Skin> {
     Skin::parse(
@@ -755,32 +660,15 @@ fn fixture_with(xor: u16, mut change: impl FnMut(usize, &mut [Vec<Img>; GROUPS])
             b.extend(n.to_le_bytes());
         }
     }
-    // Re-encode the fixed per-image zlib sample as legacy RLE so both
-    // decoders and palette/layer mutations retain coverage after extraction.
+    fn rig_part(b: &mut Vec<u8>, p: &RigHand) {
+        img(b, &p.img);
+        for n in [p.pivot[0] as u16, p.pivot[1] as u16] {
+            b.extend(n.to_le_bytes());
+        }
+    }
     let source = legacy_reference();
     assert!(source.indexed_zlib());
-    let mut blob = Vec::new();
-    let mut rle = |original: Img| {
-        let mut pixels = alloc::vec![0; original.w as usize * original.h as usize];
-        source.decode_indexed(&original, &mut pixels);
-        let off = blob.len();
-        for row in pixels.chunks_exact(original.w as usize) {
-            let mut x = 0;
-            while x < row.len() {
-                let mut end = x + 1;
-                while end < row.len() && row[end] == row[x] && end - x < 255 {
-                    end += 1;
-                }
-                blob.extend([(end - x) as u8, row[x]]);
-                x = end;
-            }
-        }
-        Img {
-            off: off as u32,
-            len: (blob.len() - off) as u32,
-            ..original
-        }
-    };
+    let blob = source.blob();
     let mut meta = Vec::new();
     for &c in source.palette() {
         meta.extend((c ^ xor).to_le_bytes());
@@ -788,7 +676,7 @@ fn fixture_with(xor: u16, mut change: impl FnMut(usize, &mut [Vec<Img>; GROUPS])
     for (id, pose) in FoxPose::ALL.into_iter().enumerate() {
         let p = source.pose(pose);
         meta.extend((id as u16).to_le_bytes());
-        img(&mut meta, &rle(p.base));
+        img(&mut meta, &p.base);
         let mut groups = [
             p.blink,
             p.mouth_closed,
@@ -802,7 +690,7 @@ fn fixture_with(xor: u16, mut change: impl FnMut(usize, &mut [Vec<Img>; GROUPS])
             p.spiral[1],
             p.spiral[2],
         ]
-        .map(|g| g.iter().copied().map(&mut rle).collect());
+        .map(|g| g.to_vec());
         change(id, &mut groups);
         for g in &groups {
             meta.extend((g.len() as u16).to_le_bytes());
@@ -811,8 +699,20 @@ fn fixture_with(xor: u16, mut change: impl FnMut(usize, &mut [Vec<Img>; GROUPS])
             }
         }
     }
+    let rig = source.balance_rig().unwrap();
+    img(&mut meta, &rig.body);
+    for hand in &rig.hands {
+        rig_part(&mut meta, hand);
+    }
+    for face in &rig.faces {
+        img(&mut meta, face);
+    }
+    for ear in &rig.ears {
+        rig_part(&mut meta, ear);
+    }
+    img(&mut meta, &rig.blink);
     let mut out = Vec::from(*MAGIC);
-    out.extend(1u32.to_le_bytes());
+    out.extend(VERSION.to_le_bytes());
     for n in [
         W as u16,
         H as u16,
@@ -879,75 +779,38 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires private design/dango-family artwork"]
-    fn family_packages_keep_independent_colours_and_decode_only_one_image_at_a_time() {
-        let mut signatures = Vec::new();
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/dango-family");
-        let receipt: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("import.json")).unwrap()).unwrap();
-        let keys = [
-            "idle",
-            "sleep",
-            "curious",
-            "happy",
-            "puzzled",
-            "confused",
-            "surprised",
-            "panic",
-            "angry",
-            "satisfied",
-            "listening",
-            "thinking",
-            "speaking",
-            "error",
-            "tired",
-            "dying",
-            "annoyed",
-            "charging",
-            "peering",
-            "dazzled",
-            "network-disconnected",
-            "network-connected",
-            "bluetooth-disconnected",
-            "bluetooth-connected",
-            "music-playing",
-        ];
-        for (index, id) in ["eclipse", "normal", "black-blue"].into_iter().enumerate() {
-            let bytes = std::fs::read(root.join("skins").join(id).join("fox.bin")).unwrap();
+    fn shipped_pose_colours_match_the_rgb565_reference() {
+        // CRC-32 of the 25 decoded bases in FoxPose::ALL order, little-endian
+        // RGB565. Independent of compression, palette ordering and animation.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/skins");
+        for (id, expected) in [
+            ("default", 0x960d_e09c),
+            ("eclipse", 0x75cf_92b9),
+            ("normal", 0x7bdd_3ad8),
+            ("black-blue", 0x9e09_7c07),
+            ("gemini", 0x655b_63e6),
+        ] {
+            let bytes = std::fs::read(root.join(id).join("fox.bin")).unwrap();
             let skin = Skin::parse(bytes.clone()).unwrap();
             assert!(skin.indexed_zlib());
-            assert_eq!(skin.package.as_ref().unwrap().bytes.len(), bytes.len());
-            assert_eq!(skin.package.as_ref().unwrap().poses.len(), POSES);
-            assert_eq!(skin.pose(FoxPose::Idle).blink.len(), 2);
+            assert!(!skin.pose(FoxPose::Idle).blink.is_empty());
             let mut renderer = FoxRenderer::new();
             let mut frame = vec![0; PIXELS];
+            let mut crc = !0;
             for pose in FoxPose::ALL {
                 renderer.render(&Scene::with_skin(pose, Rc::clone(&skin)), &mut frame);
-                assert!(frame.iter().any(|&v| v != 0));
-                assert!(frame.iter().all(|v| skin.palette().contains(v)));
-                let actual = crate::formats::crc32::crc32(
-                    &frame
-                        .iter()
-                        .flat_map(|v| v.to_le_bytes())
-                        .collect::<Vec<_>>(),
-                );
-                assert_eq!(
-                    actual as u64,
-                    receipt["characters"][index]["pose_rgb565_crc32"][keys[pose as usize]]
-                        .as_u64()
-                        .unwrap(),
-                    "character {index}, pose {pose:?}"
-                );
+                assert!(frame.iter().any(|&v| v != 0), "{id}: {pose:?}");
+                for row in frame.chunks_exact(W) {
+                    let mut bytes = [0; W * 2];
+                    for (pixel, dst) in row.iter().zip(bytes.chunks_exact_mut(2)) {
+                        dst.copy_from_slice(&pixel.to_le_bytes());
+                    }
+                    crc = crate::formats::crc32::update(crc, &bytes);
+                }
             }
+            assert_eq!(!crc, expected, "{id} pose pixels changed");
             let scene = Scene::with_skin(FoxPose::Idle, Rc::clone(&skin));
             renderer.render(&scene, &mut frame);
-            signatures.push(crate::formats::crc32::crc32(
-                &frame
-                    .iter()
-                    .flat_map(|v| v.to_le_bytes())
-                    .collect::<Vec<_>>(),
-            ));
             let reused = renderer.reused;
             renderer.render(&scene, &mut frame);
             assert_eq!(
@@ -957,25 +820,18 @@ mod tests {
             );
             // Corrupt compressed pixel data while preserving the outer CRC:
             // validation must still reject it before publishing a resource.
-            let mut bad = bytes.to_vec();
+            let mut bad = bytes;
             let start = HEADER + u32::from_le_bytes(bad[20..24].try_into().unwrap()) as usize;
             bad[start] = 0;
             fix_crc(&mut bad);
             assert!(Skin::parse(bad).is_err());
         }
-        assert!(
-            signatures[0] != signatures[1]
-                && signatures[1] != signatures[2]
-                && signatures[0] != signatures[2]
-        );
     }
     #[test]
-    fn legacy_twenty_pose_skin_keeps_its_own_art_for_new_business_expressions() {
+    fn rejects_twenty_poses_even_with_intact_rig() {
         let mut bytes = fixture(0);
         let meta = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
         let end = HEADER + meta;
-        // Locate the first twenty entries structurally: business poses can
-        // contain their own blink/animation layers as the artwork evolves.
         let mut table = Reader {
             b: &bytes[..end],
             at: HEADER + legacy_reference().palette().len() * 2,
@@ -990,38 +846,24 @@ mod tests {
                 }
             }
         }
-        let legacy_end = table.at;
-        let removed = end - legacy_end;
-        bytes.drain(legacy_end..end);
+        let rig = end - 216;
+        let removed = rig - table.at;
+        bytes.drain(table.at..rig);
         bytes[18..20].copy_from_slice(&20u16.to_le_bytes());
         bytes[20..24].copy_from_slice(&((meta - removed) as u32).to_le_bytes());
         fix_crc(&mut bytes);
-        let legacy = Skin::parse(bytes).unwrap();
-        for pose in [
-            FoxPose::NetworkConnected,
-            FoxPose::BluetoothDisconnected,
-            FoxPose::MusicPlaying,
-        ] {
-            assert_eq!(
-                legacy.pose(pose).base.off,
-                legacy.pose(pose.legacy_fallback()).base.off
-            );
-        }
-        let plain = fixture(0);
-        let mut compressed = Vec::from(*COMPRESSED_MAGIC);
-        compressed.extend((plain.len() as u32).to_le_bytes());
-        compressed.extend(miniz_oxide::deflate::compress_to_vec_zlib(&plain, 9));
-        assert!(compressed.len() < MAX_BYTES);
-        assert_eq!(
-            Skin::parse(compressed).unwrap().blob(),
-            Skin::parse(plain).unwrap().blob()
-        );
-        let mut bomb = Vec::from(*COMPRESSED_MAGIC);
-        bomb.extend((MAX_DECODED_BYTES as u32 + 1).to_le_bytes());
-        assert!(Skin::parse(bomb).is_err());
+        assert_eq!(Skin::parse(bytes).unwrap_err(), "skin pose count");
     }
     #[test]
-    fn external_default_is_pixel_identical_across_formats_and_recolor_invalidates_cache() {
+    fn rejects_compressed_wrapper() {
+        let plain = fixture(0);
+        let mut compressed = Vec::from(*b"MSKINZ1\0");
+        compressed.extend((plain.len() as u32).to_le_bytes());
+        compressed.extend(miniz_oxide::deflate::compress_to_vec_zlib(&plain, 9));
+        assert!(Skin::parse(compressed).is_err());
+    }
+    #[test]
+    fn external_default_is_pixel_identical_after_repacking_and_recolor_invalidates_cache() {
         let default = Skin::parse(fixture(0)).unwrap();
         let recolor = Skin::parse(fixture(0x7800)).unwrap();
         let mut r = FoxRenderer::new();
@@ -1040,7 +882,7 @@ mod tests {
         assert_eq!(a, b);
     }
     #[test]
-    fn all_external_default_poses_and_active_patches_match_across_formats() {
+    fn all_external_default_poses_and_active_patches_match_after_repacking() {
         let skin = Skin::parse(fixture(0)).unwrap();
         let source = legacy_reference();
         let mut renderer = FoxRenderer::new();

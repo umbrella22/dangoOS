@@ -1,15 +1,7 @@
 import { open, rgb } from "@dango/sdk/display";
 import { at, numberArg } from "@dango/sdk/game";
-import { request } from "@dango/sdk/native";
+import { drawPhoto, getStringArg, listPhotos, readTouch, removePhoto } from "@dango/sdk/device";
 import { nowMs, print, sleep } from "@dango/sdk/system";
-
-interface Touch {
-  releases: number;
-  start_x: number;
-  start_y: number;
-  end_x: number;
-  end_y: number;
-}
 
 export async function main(): Promise<void> {
   const screen = open();
@@ -24,9 +16,9 @@ export async function main(): Promise<void> {
     const tileHeight = Math.floor((height - 108) / 3);
     const gridTop = 50;
     const pageSize = 9;
-    const rawDir = (await request("app.string_arg", '["dir"]')) as string;
+    const rawDir = await getStringArg("dir");
     const dir = rawDir === "" ? "photos" : rawDir;
-    let files = (await request("photos.list", JSON.stringify([dir]))) as string[];
+    let files = await listPhotos(dir);
     let first = 0;
     let selected = -1;
     let confirming = false;
@@ -53,8 +45,7 @@ export async function main(): Promise<void> {
             const y = gridTop + Math.floor(i / 3) * (tileHeight + 8);
             const file = at(files, first + i);
             screen.fillRoundRect(x, y, tileWidth, tileHeight, 4, tileColor);
-            const drawn = (await request("photos.draw",
-              JSON.stringify([dir, file, x + 4, y + 4, tileWidth - 8, tileHeight - 8]))) as boolean;
+            const drawn = await drawPhoto(dir, file, x + 4, y + 4, tileWidth - 8, tileHeight - 8);
             if (!drawn) {
               screen.text(x + 16, y + tileHeight / 2 - 8, "Load failed", { fontSize: 14, color: subtle });
             }
@@ -69,8 +60,7 @@ export async function main(): Promise<void> {
           const file = at(files, selected);
           screen.text(38, 12, file, { fontSize: 16, color: ink });
           screen.text(width - 98, 32, `${selected + 1} / ${files.length}`, { fontSize: 14, color: subtle });
-          const drawn = (await request("photos.draw",
-            JSON.stringify([dir, file, 8, 52, width - 16, height - 118]))) as boolean;
+          const drawn = await drawPhoto(dir, file, 8, 52, width - 16, height - 118);
           if (!drawn) {
             screen.text(38, height / 2 - 15, "Image load failed", { fontSize: 25, color: ink });
           }
@@ -92,22 +82,22 @@ export async function main(): Promise<void> {
         dirty = false;
       }
 
-      const touch = (await request("input.touch", "[]")) as Touch;
+      const touch = await readTouch(0);
       if (touch.releases !== lastRelease) {
         lastRelease = touch.releases;
-        const x = touch.end_x;
-        const y = touch.end_y;
-        const dx = x - touch.start_x;
-        const dy = y - touch.start_y;
+        const x = touch.endX;
+        const y = touch.endY;
+        const dx = x - touch.startX;
+        const dy = y - touch.startY;
         const tap = Math.max(Math.abs(dx), Math.abs(dy)) < 30;
         if (confirming) {
           if (tap && y >= height / 2 + 2 && y < height / 2 + 38 && ((x >= 102 && x <= 202) || (x >= width - 202 && x <= width - 102))) {
             confirming = false;
             dirty = true;
             if (x >= width - 202) {
-              const removed = (await request("photos.remove", JSON.stringify([dir, at(files, selected)]))) as boolean;
+              const removed = await removePhoto(dir, at(files, selected));
               if (removed) {
-                files = (await request("photos.list", JSON.stringify([dir]))) as string[];
+                files = await listPhotos(dir);
                 selected = Math.min(selected, files.length - 1);
                 first = Math.floor(Math.max(0, selected) / pageSize) * pageSize;
               } else {

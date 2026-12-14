@@ -27,7 +27,7 @@ FLASH_BYTES = 0x1000000
 SYSTEM_AT = 0xE10000
 SYSTEM_BYTES = 0x1F0000
 EMBEDTS_MARKER = b"DANGO_S31_EMBEDTS_ABI"
-EMBEDTS_ABI = 3
+EMBEDTS_ABI = 4
 FACTORY_APPS = {"2048", "dino", "flappy", "photo", "snake"}
 
 
@@ -47,15 +47,10 @@ def json_bytes(value):
 def checked_application(data, version):
     info = validate_image(data)
     require(info["version"] == version, "application descriptor and release version differ")
-    return info
-
-
-def embedts_artifact(data, version, stem):
-    info = checked_application(data, version)
     require(data.count(EMBEDTS_MARKER) == 1
             and EMBEDTS_MARKER + f"{EMBEDTS_ABI}\0".encode("ascii") in data,
             "EmbedTS firmware ABI marker mismatch")
-    return {**info, "file": f"{stem}-embedts-main.bin", "abi": EMBEDTS_ABI}
+    return {**info, "abi": EMBEDTS_ABI}
 
 
 def save_image(elf, path):
@@ -145,6 +140,8 @@ def verify_nand_skins(catalog, files):
                     f"NAND skin missing or changed: {path}")
         metadata = json.loads(files[f"dango-skin/{identity}/skin.json"])
         binary = files[f"dango-skin/{identity}/fox.bin"]
+        require(len(binary) >= 36 and binary[:16] == b"MSKIN01\0\x04\0\0\0\x60\x01\x50\x01"
+                and binary[18:20] == b"\x19\0", "expected v4 skin with 25 poses")
         require(metadata["id"] == identity and metadata["name"] == skin["name"]
                 and metadata["version"] == skin["version"] and metadata["canvas"] == [352, 336]
                 and metadata["schema_version"] == 1
@@ -234,7 +231,7 @@ Recovery 只写主应用和启动记录，完整读回后试启动。更新中�
 Recovery，连接 USB 重新安装。单主应用不会保留上一版系统镜像。
 也可以连接 Wi-Fi，在“设置 → 系统更新”中下载并交给 Recovery 安装。
 更新包 SHA256 用于完整性检查；当前包没有发布者数字签名。
-v0.8.0 的 EmbedTS 固件通过 `{stem}-embedts-main.bin` 取得同一份主镜像。
+本版只提供 ABI 4 主镜像。跨代升级请用配套 full ZIP，不再为旧 OTA 客户端生成第二份主镜像。
 
 主系统损坏时，按住 AI 键启动以进入 Recovery。ROM 下载使用 BOOT 键。
 Recovery 默认提供只读导出：
@@ -247,9 +244,10 @@ python3 tools/recovery.py --port RECOVERY_PORT nand backup-nand.bin
 
 ## 应用与团子资源
 
-两个 ZIP 都带有 `applications/<id>/`、`ui-fonts/` 和四套 `dango-skin/`。
+两个 ZIP 都带有 `applications/<id>/`、`ui-fonts/` 和 `dango-skin/` 中的 v4 团子资源。
+仅更新主镜像不会替换 NAND 上的旧皮肤。当前固件只读取 v4，使用旧资源的设备需一并安装匹配的团子包。
 2048、Dino、Flappy、Photo 和 Snake 随主镜像安装。已有存档和照片沿用原应用 ID。
-应用需要 ABI {EMBEDTS_ABI} 的 `.etapp`。旧 Lua 应用文件仍留在设备原位置，启动台只显示有效的 EmbedTS 应用。
+应用需要 ABI {EMBEDTS_ABI} 的 `.etapp`。旧应用需从源码重新构建。启动台只显示当前 ABI 的应用；不会清除旧存档。
 运行系统后执行 `python3 install.py --port RUNTIME_PORT` 安装匹配字体与团子。
 添加 `--update-apps` 替换同 ID 的 Data 应用，存档保留。默认团子包未安装时显示
 狐狸虚影和问号。应用包、图片、图标和团子资源可经 USB 更新。
@@ -296,8 +294,6 @@ def build(args):
         application = save_image(args.elf, temporary / "application.bin")
         recovery = save_image(args.recovery_elf, temporary / "recovery.bin")
         stem = f"dangoOS-{tag}-esp32s31"
-        # The v0.8.0 EmbedTS updater still looks up images.embedts.
-        alias = embedts_artifact(application, version, stem)
         resources = resource_budget.assess(args.elf.read_bytes(), application)
         require(resources["status"] == "pass", "; ".join(resources["failures"]))
         system_dir = temporary / "system"
@@ -335,13 +331,12 @@ def build(args):
                         "delivery": "Recovery USB or closed NAND package", "preserves_user_data": True},
                 "full": {"file": f"{stem}-full.bin", "bytes": len(full), "sha256": sha(full),
                          "flash_offset": 0, "preserves_user_data": False},
-                "embedts": alias,
             },
             "tools": {"rust": subprocess.check_output(["rustc", "--version"], text=True).strip(),
                       "espflash": subprocess.check_output(["espflash", "--version"], text=True).strip()},
         }
         verify_factory_apps(manifest, bundle_files, application, report)
-        files = {f"{stem}-main.bin": application, f"{stem}-full.bin": full, alias["file"]: application}
+        files = {f"{stem}-main.bin": application, f"{stem}-full.bin": full}
         files["manifest.json"] = json_bytes(manifest)
         files["INSTALL.md"] = install_notes(tag, stem)
         args.out.mkdir()
@@ -398,8 +393,7 @@ def verify(directory, require_clean=True):
     stem = f"dangoOS-{manifest['tag']}-esp32s31"
     expected_files = {"manifest.json", "INSTALL.md", "SHA256SUMS"} | {
         f"{stem}-{mode}.{extension}" for mode in ("main", "full") for extension in ("bin", "zip")}
-    embedts_name = f"{stem}-embedts-main.bin"
-    expected_files.add(embedts_name)
+    require(set(manifest["images"]) == {"main", "full"}, "unexpected image inventory")
     require(set(files) == expected_files, "release asset inventory mismatch")
     require(re.fullmatch(r"[0-9a-f]{40}", manifest["source_commit"]), "invalid source commit")
     require((manifest["chip"], manifest["flash_bytes"], manifest["layout"]) ==
@@ -415,9 +409,6 @@ def verify(directory, require_clean=True):
             "full image size/offset mismatch")
     require(checked_application(images["main"], manifest["version"]) == manifest["application"],
             "manifest application descriptor mismatch")
-    require(files[embedts_name] == images["main"], "EmbedTS compatibility image differs from main image")
-    require(embedts_artifact(images["main"], manifest["version"], stem) == manifest["images"]["embedts"],
-            "manifest EmbedTS image descriptor mismatch")
     if "ui_fonts" in manifest:
         verify_fonts_pin(images["main"], manifest["ui_fonts"])
     table = partition_table()
