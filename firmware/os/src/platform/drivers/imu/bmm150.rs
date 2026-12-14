@@ -1,4 +1,5 @@
 //! BMM150 discovery, trim compensation and magnetometer samples.
+mod poll;
 use super::{
     bus::{MagBus, MagReadMode},
     detection::probe_candidate,
@@ -6,12 +7,12 @@ use super::{
 };
 use crate::platform::buses::shared_i2c;
 use embassy_time::{Duration, Timer};
+use esp_hal::i2c::master::Error as I2cError;
 use log::{info, warn};
 
 pub(super) const BMM150_CHIP_ID: u8 = 0x32;
 // ---- BMM150 registers (Bosch BMM150 datasheet / SensorAPI) ----
 pub(super) const BMM_CHIP_ID: u8 = 0x40;
-pub(super) const BMM_DATA_X_LSB: u8 = 0x42;
 pub(super) const BMM_DATA_READY_STATUS: u8 = 0x48;
 pub(super) const BMM_POWER_CONTROL: u8 = 0x4B;
 pub(super) const BMM_OP_MODE: u8 = 0x4C;
@@ -31,15 +32,10 @@ pub(super) const BMM_OP_MODE_NORMAL_20HZ: u8 = 0x28;
 /// Regular preset repetition counts.
 pub(super) const BMM_REP_XY_REGULAR: u8 = 0x04;
 pub(super) const BMM_REP_Z_REGULAR: u8 = 0x07;
-pub(super) const BMM_DRDY_STATUS_MSK: u8 = 0x01;
 
 /// First conversion timeout from BSP `sensors.c`.
 pub(super) const BMM_DRDY_TIMEOUT_MS: u64 = 200;
 pub(super) const BMM_DRDY_POLL_MS: u64 = 5;
-
-/// BMM150 axes overflow values.
-pub(super) const BMM_OVERFLOW_XY: i16 = -4096;
-pub(super) const BMM_OVERFLOW_Z: i16 = -16384;
 
 /// Probe order for BMM150 addresses.
 ///
@@ -82,6 +78,7 @@ pub struct Bmm150 {
     bus: MagBus,
     trim: BmmTrim,
     read_mode: MagReadMode,
+    next_warning_ms: u64,
 }
 
 impl Bmm150 {
@@ -128,6 +125,7 @@ impl Bmm150 {
                         bus,
                         trim: BmmTrim::default(),
                         read_mode: result.read_mode,
+                        next_warning_ms: 0,
                     });
                     info!(
                         "BMM150[{}] online on {} @0x{:02X} using {:?}",
@@ -177,7 +175,7 @@ impl Bmm150 {
         for _ in 0..=(BMM_DRDY_TIMEOUT_MS / BMM_DRDY_POLL_MS) {
             let mut status = [0u8; 1];
             self.read_regs(BMM_DATA_READY_STATUS, &mut status).await?;
-            if status[0] & BMM_DRDY_STATUS_MSK != 0 {
+            if status[0] & poll::DRDY != 0 {
                 ready = true;
                 break;
             }
@@ -202,33 +200,38 @@ impl Bmm150 {
 
     /// Read one sample. Returns `None` when the data-ready bit is clear or the
     /// axes report the overflow codes.
-    pub async fn read(&mut self) -> Result<Option<MagSample>, &'static str> {
-        let mut data = [0u8; 8];
-        self.read_regs(BMM_DATA_X_LSB, &mut data).await?;
-
-        // Register 0x48 carries the DRDY bit in bit 0 and RHALL[5:0] in 7:2.
-        if data[6] & BMM_DRDY_STATUS_MSK == 0 {
-            return Ok(None);
+    pub async fn read(&mut self) -> Result<Option<MagSample>, ()> {
+        let mut fault = None;
+        let result = poll::sample(
+            async |reg, data: &mut [u8]| self.transfer(reg, data).await,
+            &mut fault,
+        )
+        .await;
+        if let Some((reg, error)) = fault {
+            let ms = esp_hal::time::Instant::now()
+                .duration_since_epoch()
+                .as_millis();
+            if ms >= self.next_warning_ms {
+                self.next_warning_ms = ms + 1000;
+                warn!("motion.diag mag ms={ms} bus={} addr={:#04x} reg={reg:#04x} error={error:?} recovered={}",
+                    self.bus.name(), self.addr, result.is_ok());
+            }
         }
-
-        let raw_x = ((data[1] as i8 as i16) * 32) | ((data[0] >> 3) as i16);
-        let raw_y = ((data[3] as i8 as i16) * 32) | ((data[2] >> 3) as i16);
-        let raw_z = ((data[5] as i8 as i16) * 128) | ((data[4] >> 1) as i16);
-        let rhall = ((data[7] as u16) << 6) | ((data[6] >> 2) as u16);
-
-        if raw_x == BMM_OVERFLOW_XY || raw_y == BMM_OVERFLOW_XY || raw_z == BMM_OVERFLOW_Z {
+        let Some(poll::Raw {
+            xyz: [raw_x, raw_y, raw_z],
+            rhall,
+            status,
+        }) = result?
+        else {
             return Ok(None);
-        }
-
+        };
         let x_ut = self.compensate_xy(raw_x, rhall, true);
         let y_ut = self.compensate_xy(raw_y, rhall, false);
         let z_ut = self.compensate_z(raw_z, rhall);
         let magnitude_ut = sqrt_f32(x_ut * x_ut + y_ut * y_ut + z_ut * z_ut);
 
-        let mut status = [0; 1];
-        self.read_regs(0x4a, &mut status).await?;
         Ok(Some(MagSample {
-            status: status[0],
+            status,
             x_ut,
             y_ut,
             z_ut,
@@ -265,7 +268,7 @@ impl Bmm150 {
     /// difference is the trim pair and the output axis.
     fn compensate_xy(&self, mag: i16, rhall: u16, x_axis: bool) -> f32 {
         let trim = &self.trim;
-        if mag == BMM_OVERFLOW_XY || rhall == 0 || trim.dig_xyz1 == 0 {
+        if mag == poll::OVERFLOW_XY || rhall == 0 || trim.dig_xyz1 == 0 {
             return 0.0;
         }
         let (dig1, dig2) = if x_axis {
@@ -286,7 +289,7 @@ impl Bmm150 {
     /// Bosch `compensate_z` (float variant).
     fn compensate_z(&self, mag: i16, rhall: u16) -> f32 {
         let trim = &self.trim;
-        if mag == BMM_OVERFLOW_Z
+        if mag == poll::OVERFLOW_Z
             || trim.dig_z1 == 0
             || trim.dig_z2 == 0
             || trim.dig_xyz1 == 0
@@ -327,6 +330,13 @@ impl Bmm150 {
     }
 
     async fn read_regs(&self, reg: u8, data: &mut [u8]) -> Result<(), &'static str> {
+        self.transfer(reg, data).await.map_err(|e| match e {
+            Some(_) => "BMM150 I2C read",
+            None => "shared I2C not installed",
+        })
+    }
+
+    async fn transfer(&self, reg: u8, data: &mut [u8]) -> Result<(), Option<I2cError>> {
         let result = match (self.bus, self.read_mode) {
             (MagBus::Subboard, _) => {
                 shared_i2c::subboard_read_regs_async(self.addr, reg, data).await
@@ -344,10 +354,6 @@ impl Bmm150 {
                 shared_i2c::read_regs_split_at_khz_async(self.addr, reg, data, 100).await
             }
         };
-        match result {
-            Some(Ok(())) => Ok(()),
-            Some(Err(_)) => Err("BMM150 I2C read"),
-            None => Err("shared I2C not installed"),
-        }
+        result.ok_or(None)?.map_err(Some)
     }
 }

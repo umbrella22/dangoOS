@@ -66,6 +66,21 @@ pub const FIFO_MAX_FRAMES: usize = 16;
 /// The BMI270 FIFO is 2 KiB; anything larger is a bad length read.
 const FIFO_CAPACITY: usize = 2048;
 
+/// FIFO depth includes frames left for the next drain. Anchor their ages at
+/// the length read, before the data, auxiliary reads and task hand-offs.
+#[derive(Clone, Copy, Default)]
+pub struct Batch {
+    pub count: usize,
+    pub depth: usize,
+    pub at_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    esp_hal::time::Instant::now()
+        .duration_since_epoch()
+        .as_millis()
+}
+
 /// One accel/gyro sample. Each axis vector is present only when the matching
 /// data-ready bit was set in the burst.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,31 +208,37 @@ impl Bmi270 {
     /// Drain up to [`FIFO_MAX_FRAMES`] buffered samples, oldest first.
     ///
     /// Falls back to one register burst when the FIFO is not enabled. Returns
-    /// the number of samples written to `out`; `Ok(0)` means nothing new.
+    /// the number written, total buffered and the time of the observation.
     pub async fn read_all(
         &mut self,
         out: &mut [ImuSample; FIFO_MAX_FRAMES],
-    ) -> Result<usize, &'static str> {
+    ) -> Result<Batch, &'static str> {
         if !self.fifo {
             return match self.read().await? {
                 Some(sample) => {
                     out[0] = sample;
-                    Ok(1)
+                    Ok(Batch {
+                        count: 1,
+                        depth: 1,
+                        at_ms: now_ms(),
+                    })
                 }
-                None => Ok(0),
+                None => Ok(Batch::default()),
             };
         }
 
         let mut length = [0u8; 2];
         self.read_regs(REG_FIFO_LENGTH_0, &mut length).await?;
+        let at_ms = now_ms();
         let bytes = usize::from(length[0]) | (usize::from(length[1] & 0x3F) << 8);
         if bytes > FIFO_CAPACITY {
             self.write_reg(REG_CMD, CMD_FIFO_FLUSH).await?;
             return Err("BMI270 FIFO length out of range");
         }
-        let frames = (bytes / FIFO_FRAME_LEN).min(FIFO_MAX_FRAMES);
+        let depth = bytes / FIFO_FRAME_LEN;
+        let frames = depth.min(FIFO_MAX_FRAMES);
         if frames == 0 {
-            return Ok(0);
+            return Ok(Batch::default());
         }
 
         let mut data = [0u8; FIFO_FRAME_LEN * FIFO_MAX_FRAMES];
@@ -226,7 +247,11 @@ impl Bmi270 {
         for (slot, frame) in out.iter_mut().zip(data.chunks_exact(FIFO_FRAME_LEN)) {
             *slot = parse_fifo_frame(frame);
         }
-        Ok(frames)
+        Ok(Batch {
+            count: frames,
+            depth,
+            at_ms,
+        })
     }
 
     /// Auxiliary measurements for the app snapshot. No status register is

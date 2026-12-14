@@ -26,6 +26,7 @@
 //! edge is explicitly counted in [`SENSOR_EDGE_DROPS`] and logged; it is never
 //! lost silently.
 
+use super::TICK_MS;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::companion::behavior::mood_light::Side;
@@ -76,13 +77,9 @@ pub static SENSOR_DROPS: AtomicU32 = AtomicU32::new(0);
 /// can prove that no edge event was lost.
 pub static SENSOR_EDGE_DROPS: AtomicU32 = AtomicU32::new(0);
 
-/// 50 Hz base tick.
-const TICK_MS: u64 = 20;
 /// Wait after a module change before re-learning the magnetometer baselines,
 /// so the hand that inserted it has moved away.
 const MAG_RECALIBRATE_SETTLE_MS: u64 = 800;
-/// BMI270 output period (50 Hz ODR), used to back-date FIFO samples.
-const IMU_SAMPLE_MS: u64 = 20;
 /// BMM150 / module-input polls every second tick (25 Hz).
 const SLOW_DIVIDER: u32 = 2;
 /// Battery state-of-charge poll period. The gauge integrates over seconds, so
@@ -157,8 +154,16 @@ pub async fn sensor_task(mut subboard: Subboard) {
 
     let mut imu_batch = [ImuSample::default(); imu::FIFO_MAX_FRAMES];
     let mut last_imu_at = 0u64;
+    let mut previous = now_ms();
+    let mut next_warning_ms = [0; 2];
     loop {
         ticker.next().await;
+        let start = now_ms();
+        let gap = start - previous;
+        previous = start;
+        if super::rebase_tick(gap) {
+            ticker.reset();
+        }
         tick = tick.wrapping_add(1);
 
         // ---- IMU: drain the BMI270 FIFO (every sample at the sensor ODR) ----
@@ -168,12 +173,18 @@ pub async fn sensor_task(mut subboard: Subboard) {
             crate::services::power::coordinator::screen_off(),
             crate::apps::ts::motion::subscribed(),
         );
+        let mut depth = 0;
+        let mut fifo_end = start;
+        let mut aux_end = start;
+        let mut imu_error = false;
         if let Some(device) = imu.as_mut().filter(|_| drain) {
             let result = device.read_all(&mut imu_batch).await;
+            fifo_end = now_ms();
             if result.is_err() {
+                imu_error = true;
                 hardware.valid &= !3;
             }
-            if matches!(result, Ok(count) if count > 0) {
+            if matches!(result, Ok(batch) if batch.count > 0) {
                 match device.read_aux().await {
                     Ok((temperature, time, status)) => {
                         hardware.temperature = temperature as i32;
@@ -181,60 +192,57 @@ pub async fn sensor_task(mut subboard: Subboard) {
                         hardware.imu_status = status as u32;
                         hardware.valid |= 12;
                     }
-                    Err(_) => hardware.valid &= !12,
+                    Err(_) => {
+                        hardware.valid &= !12;
+                        imu_error = true;
+                    }
                 }
             }
-            match result {
-                Ok(0) => {}
-                Ok(count) => {
-                    // The batch is oldest first and one ODR period apart.
-                    // Back-date each sample, but never before the previous
-                    // batch, so timestamps stay monotonic for the engine.
-                    let now = now_ms();
-                    for (index, sample) in imu_batch[..count].iter().enumerate() {
-                        let age = (count - 1 - index) as u64 * IMU_SAMPLE_MS;
-                        let at = now.saturating_sub(age).max(last_imu_at);
-                        last_imu_at = at;
-                        crate::apps::ts::motion::publish(at, sample.accel_mg, sample.gyro_dps);
-                        if let Some(raw) = sample.accel_raw {
-                            hardware.accel = raw.map(i32::from);
-                            hardware.valid |= 1;
-                        }
-                        if let Some(raw) = sample.gyro_raw {
-                            hardware.gyro = raw.map(i32::from);
-                            hardware.valid |= 2;
-                        }
-                        if let Some([ax_mg, ay_mg, az_mg]) = sample.accel_mg {
-                            // A zero vector means the first conversion has not
-                            // landed; it would look like a 1 g dynamic shock.
-                            if ax_mg != 0 || ay_mg != 0 || az_mg != 0 {
-                                publish(SensorEvent {
-                                    at_ms: at,
-                                    source: EventSource::Imu,
-                                    kind: EventKind::Accel {
-                                        ax_mg,
-                                        ay_mg,
-                                        az_mg,
-                                    },
-                                });
-                            }
-                        }
-                        if let Some([gx_dps, gy_dps, gz_dps]) = sample.gyro_dps {
+            aux_end = now_ms();
+            if let Ok(batch) = result {
+                depth = batch.depth;
+                for (index, sample) in imu_batch[..batch.count].iter().enumerate() {
+                    let at = super::sample_time(batch.at_ms, batch.depth, index, last_imu_at);
+                    last_imu_at = at;
+                    crate::apps::ts::motion::publish(at, sample.accel_mg, sample.gyro_dps);
+                    if let Some(raw) = sample.accel_raw {
+                        hardware.accel = raw.map(i32::from);
+                        hardware.valid |= 1;
+                    }
+                    if let Some(raw) = sample.gyro_raw {
+                        hardware.gyro = raw.map(i32::from);
+                        hardware.valid |= 2;
+                    }
+                    if let Some([ax_mg, ay_mg, az_mg]) = sample.accel_mg {
+                        // A zero vector means the first conversion has not
+                        // landed; it would look like a 1 g dynamic shock.
+                        if ax_mg != 0 || ay_mg != 0 || az_mg != 0 {
                             publish(SensorEvent {
                                 at_ms: at,
                                 source: EventSource::Imu,
-                                kind: EventKind::Gyro {
-                                    gx_dps,
-                                    gy_dps,
-                                    gz_dps,
+                                kind: EventKind::Accel {
+                                    ax_mg,
+                                    ay_mg,
+                                    az_mg,
                                 },
                             });
                         }
                     }
+                    if let Some([gx_dps, gy_dps, gz_dps]) = sample.gyro_dps {
+                        publish(SensorEvent {
+                            at_ms: at,
+                            source: EventSource::Imu,
+                            kind: EventKind::Gyro {
+                                gx_dps,
+                                gy_dps,
+                                gz_dps,
+                            },
+                        });
+                    }
                 }
-                Err(_) => {}
             }
         }
+        let published = now_ms();
 
         // ---- BMM150: 25 Hz poll, one event only on a classified edge ----
         if tick % SLOW_DIVIDER == 1 {
@@ -298,6 +306,7 @@ pub async fn sensor_task(mut subboard: Subboard) {
             }
         }
 
+        let mag_end = now_ms();
         hardware.button_board(subboard.active_slot().map(|slot| match slot {
             Slot::Left => [13, 12],
             Slot::Right => [11, 10],
@@ -397,6 +406,7 @@ pub async fn sensor_task(mut subboard: Subboard) {
             next_battery_ms = now.saturating_add(BATTERY_PERIOD_MS);
         }
 
+        let battery_end = now_ms();
         subboard.service_camera();
         // ---- Expansion slots: 250 ms presence scan ----
         if now >= next_scan_ms {
@@ -442,6 +452,18 @@ pub async fn sensor_task(mut subboard: Subboard) {
             });
         }
         store_hardware_snapshot(hardware);
+        // Same uptime clock as foreground dequeue. Log outside all locks, at
+        // most once per second per class. Don't let a slow operation hide
+        // the resulting backlog next tick. Durations include executor waits.
+        let end = now_ms();
+        let backlog = super::rebase_tick(gap) || depth >= 4;
+        let next = &mut next_warning_ms[usize::from(backlog)];
+        if start >= *next && (backlog || end - start >= TICK_MS || imu_error) {
+            *next = start + 1000;
+            warn!("motion.diag tick ms={start} gap={gap} depth={depth} imu_error={imu_error} fifo={} aux={} publish={} mag={} inputs={} battery={} slots={} valid={}",
+                fifo_end-start, aux_end-fifo_end, published-aux_end, mag_end-published,
+                now-mag_end, battery_end-now, end-battery_end, hardware.valid & 16 != 0);
+        }
     }
 }
 

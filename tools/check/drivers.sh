@@ -13,6 +13,7 @@ trap 'rm -rf "$DIR"' EXIT
 
 for file in firmware/platform/s31/src/touch/protocol.rs firmware/platform/s31/src/display/packing.rs \
     firmware/platform/s31/src/geometry.rs firmware/platform/s31/src/nand/protocol.rs \
+    firmware/os/src/platform/drivers/imu/bmm150/poll.rs \
     firmware/os/src/platform/drivers/subboard/descriptor.rs \
     firmware/os/src/platform/drivers/subboard/retry.rs \
     firmware/os/src/platform/drivers/subboard/signal.rs \

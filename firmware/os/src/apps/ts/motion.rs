@@ -127,6 +127,28 @@ mod device {
         wait(true, timeout).await;
         let (sample, sequence, dropped, pending) =
             critical_section::with(|cs| RING.borrow_ref_mut(cs).pop());
+        let magnetic_ut = crate::services::input::sensors::sample(|hw| {
+            (hw.valid & 16 != 0).then_some(hw.magnetic)
+        })
+        .flatten();
+        // Independent limits: a high-water warning must not mask a bad field
+        // in the same burst. Only the foreground consumer updates these.
+        if sample.is_some() && (pending >= super::CAPACITY / 2 || magnetic_ut.is_none()) {
+            use core::sync::atomic::AtomicU32;
+            static BACKLOG: AtomicU32 = AtomicU32::new(0);
+            static INVALID: AtomicU32 = AtomicU32::new(0);
+            let last = if magnetic_ut.is_none() {
+                &INVALID
+            } else {
+                &BACKLOG
+            };
+            let ms = clock_us() / 1000;
+            let previous = last.load(Ordering::Relaxed);
+            if previous == 0 || (ms as u32).wrapping_sub(previous) >= 1000 {
+                last.store(ms as u32, Ordering::Relaxed);
+                log::warn!("motion.diag dequeue ms={ms} seq={sequence} pending={pending} dropped={dropped} valid={}", magnetic_ut.is_some());
+            }
+        }
         embedts_device::Motion {
             touch: input::snapshot().sample(),
             sequence,
@@ -135,10 +157,7 @@ mod device {
             sample_ms: sample.map(|s| s.at),
             accel_mg: sample.and_then(|s| s.accel).map(|axes| axes.map(i32::from)),
             gyro_dps: sample.and_then(|s| s.gyro).map(|axes| axes.map(i32::from)),
-            magnetic_ut: crate::services::input::sensors::sample(|hw| {
-                (hw.valid & 16 != 0).then_some(hw.magnetic)
-            })
-            .flatten(),
+            magnetic_ut,
             heap_bytes: live,
             peak_bytes: peak,
         }
