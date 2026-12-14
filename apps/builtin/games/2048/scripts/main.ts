@@ -1,7 +1,7 @@
 // Touch puzzle for S31. The application license covers the original Lua game.
 import { open, rgb } from "@dango/sdk/display";
 import { Random, at, numberArg, setAt } from "@dango/sdk/game";
-import { readTouch, tone } from "@dango/sdk/device";
+import { readTouch, tone, supports } from "@dango/sdk/device";
 import { nowMs, print, sleep } from "@dango/sdk/system";
 
 interface Tile {
@@ -44,6 +44,7 @@ function pixel(value: number): number {
 export async function main(): Promise<void> {
   const screen = open();
   try {
+    const sound = await supports("output.tone", 1);
     const info = screen.info();
     const stage = Math.min(numberArg("target_size", 480, 240, 800), Math.min(info.width, info.height));
     const gap = Math.max(5, Math.floor(stage * 0.014));
@@ -150,7 +151,7 @@ export async function main(): Promise<void> {
     draw(1);
     await screen.present();
     print("[game_2048] ready");
-    await tone(660, 80);
+    if (sound) await tone(660, 80);
     const started = nowMs();
     let lastRelease = 0;
     while (duration === 0 || nowMs() - started < duration) {
@@ -167,21 +168,21 @@ export async function main(): Promise<void> {
             over = false;
             addTile();
             addTile();
-            await tone(660, 80);
+            if (sound) await tone(660, 80);
           } else {
             const direction = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 1 : 0) : (dy > 0 ? 3 : 2);
             const gained = slide(direction);
             if (gained >= 0) {
-              await tone(gained > 0 ? 920 : 360, gained > 0 ? 80 : 48);
+              if (sound) await tone(gained > 0 ? 920 : 360, gained > 0 ? 80 : 48);
               for (let frame = 1; frame <= 3; frame++) {
                 draw(1 - (4 - frame) * (4 - frame) / 16);
                 await screen.present();
               }
               addTile();
               over = !canMove(board);
-              if (over) await tone(180, 220);
+              if (over && sound) await tone(180, 220);
             } else {
-              await tone(150, 70);
+              if (sound) await tone(150, 70);
             }
           }
           draw(1);

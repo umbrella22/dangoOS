@@ -4,6 +4,10 @@
 /archive/
 .DS_Store
 cargo-espflash.toml
+# Local analysis, scratch data and private device recordings. Never package these.
+/.archify/
+/tempData/
+/resources/eeg/
 # Local debug logs
 /.dbg/
 debug*.md

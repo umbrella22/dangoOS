@@ -242,6 +242,7 @@ pub struct DisplayPort {
     _draw: PixelMemory,
     shadows: [Option<PixelMemory>; 2],
     shadow_index: usize,
+    script_baseline: bool,
     snapshot: Option<PixelMemory>,
 }
 
@@ -304,6 +305,7 @@ impl DisplayPort {
             _draw: draw,
             shadows: [Some(shadow), None],
             shadow_index: 0,
+            script_baseline: false,
             snapshot: None,
         }
     }
@@ -329,10 +331,14 @@ impl DisplayPort {
 
     /// Read a newly queued sample on the serialized UI task, without waiting
     /// for the indev timer. Rendering remains paused while the shadow is leased.
-    pub fn poll_pointer(&mut self) {
-        if !self.is_busy() && POINTER_PENDING.swap(false, Ordering::Relaxed) {
-            unsafe { sys::lv_indev_read(self.indev.as_ptr()) };
+    pub fn poll_pointer(&mut self) -> bool {
+        if !POINTER_PENDING.swap(false, Ordering::Relaxed) {
+            return false;
         }
+        // Input callbacks only post UI messages and invalidate widgets. Never
+        // run the refresh timer or flush into a shadow from this path.
+        unsafe { sys::lv_indev_read(self.indev.as_ptr()) };
+        true
     }
 
     /// Mark the whole active screen for redraw (page switch).
@@ -444,7 +450,8 @@ impl DisplayPort {
             PixelFormat::Rgb565Le,
         );
         let spare = 1 - self.shadow_index;
-        if SHADOW_BUSY[self.shadow_index].load(Ordering::Acquire) {
+        let switch = SHADOW_BUSY[self.shadow_index].load(Ordering::Acquire);
+        if switch {
             assert!(!SHADOW_BUSY[spare].load(Ordering::Acquire));
             let buffer = self.shadows[spare]
                 .as_ref()
@@ -456,15 +463,28 @@ impl DisplayPort {
             // full frames can still proceed serially in the original slot.
             self.shadows[spare] = PixelMemory::try_new(FRAME_BYTES, true);
         }
-        // SAFETY: the selected slot is idle and the entire frame is written.
-        unsafe { copy_to_shadow(self.shadow_ptr(), source, (0, 0), super::damage::FULL) };
+        // A spare slot can lag arbitrarily far behind the panel. Compare only
+        // with the latest, idle native shadow, never with a swapped-in spare.
+        let damage = if !switch && self.script_baseline && LVGL_STORAGE == PixelFormat::Rgb565Le {
+            // SAFETY: the latest full frame initialized the entire idle slot.
+            let shadow = unsafe { core::slice::from_raw_parts_mut(self.shadow_ptr(), FRAME_BYTES) };
+            update_rgb565(shadow, pixels)
+        } else {
+            // SAFETY: the selected slot is idle and the entire frame is written.
+            unsafe { copy_to_shadow(self.shadow_ptr(), source, (0, 0), super::damage::FULL) };
+            Damage::full()
+        };
+        self.script_baseline = true;
         self.discard_damage();
-        (self.lease_shadow(), Damage::full())
+        // Even an empty delta goes to the plane: previous DMA failures, job
+        // replacement and standby may still require repainting damage.
+        (self.lease_shadow(), damage)
     }
 
     /// Release the extra allocation when the app gives up the screen. Keep
     /// the latest pixels for LVGL or the next page's transition snapshot.
     pub(crate) fn discard_spare_shadow(&mut self) {
+        self.script_baseline = false;
         let spare = 1 - self.shadow_index;
         if !SHADOW_BUSY[spare].load(Ordering::Acquire) {
             self.shadows[spare] = None;
@@ -525,6 +545,54 @@ impl DisplayPort {
         });
         true
     }
+}
+
+/// Exact comparison, not hashes: trim identical runs in each changed row.
+/// Group rows into bands to bound the number of damage merges. No scratch
+/// framebuffer or per-pixel allocation; a fully changed row is a single copy.
+fn update_rgb565(shadow: &mut [u8], pixels: &[u8]) -> Damage {
+    const ROW: usize = WIDTH * 2;
+    const BLOCK: usize = 32; // 16 pixels, aligned for the panel and PSRAM
+    const BAND: usize = 8;
+    let mut damage = Damage::new();
+    for (band, (dst, src)) in shadow
+        .chunks_mut(ROW * BAND)
+        .zip(pixels.chunks(ROW * BAND))
+        .enumerate()
+    {
+        let mut changed = DirtyRect::EMPTY;
+        for (i, (old, new)) in dst
+            .chunks_exact_mut(ROW)
+            .zip(src.chunks_exact(ROW))
+            .enumerate()
+        {
+            if old == new {
+                continue;
+            }
+            let mut blocks = old.chunks(BLOCK).zip(new.chunks(BLOCK)).enumerate();
+            let (first, _) = blocks.find(|(_, (a, b))| a != b).unwrap();
+            let end = blocks
+                .rfind(|(_, (a, b))| a != b)
+                .map_or(first + 1, |(last, _)| last + 1);
+            let from = first * BLOCK;
+            let to = (end * BLOCK).min(ROW);
+            old[from..to].copy_from_slice(&new[from..to]);
+            let y = (band * BAND + i) as u16;
+            let rect = DirtyRect {
+                x0: (from / 2) as u16,
+                x1: (to / 2 - 1) as u16,
+                y0: y,
+                y1: y,
+            };
+            changed = if changed.is_empty() {
+                rect
+            } else {
+                changed.union(rect)
+            };
+        }
+        damage.add(changed);
+    }
+    damage
 }
 
 /// Copy source rows into the shadow format. The caller must own the
@@ -1019,8 +1087,42 @@ mod tests {
     }
 
     #[test]
+    fn repeated_script_frames_repaint_only_changed_rows_and_reset_on_exit() {
+        native(|port| {
+            let mut pixels = 0x07e0u16.to_le_bytes().repeat(WIDTH * HEIGHT);
+            let mut panel = MemoryPanel::new((480, 480), PANEL_FORMAT);
+            let (first, damage) = port.write_full_frame(&pixels);
+            assert!(damage.is_full());
+            panel.upload(FULL, FULL, first.pixels());
+            drop(first);
+            let (same, damage) = port.write_full_frame(&pixels);
+            assert_eq!(damage.is_empty(), LVGL_STORAGE == PixelFormat::Rgb565Le);
+            drop(same);
+            for (x, y) in [(0, 0), (479, 0), (241, 111), (479, 479)] {
+                pixels[(y * WIDTH + x) * 2] ^= 0xff;
+            }
+            let (changed, damage) = port.write_full_frame(&pixels);
+            for rect in damage.regions() {
+                panel.upload(*rect, *rect, changed.pixels());
+            }
+            assert!(panel.matches(changed.pixels()));
+            if LVGL_STORAGE == PixelFormat::Rgb565Le {
+                assert_eq!(damage.pixels(), 1024);
+            }
+            drop(changed);
+            port.discard_spare_shadow();
+            let (_, damage) = port.write_full_frame(&pixels);
+            assert!(damage.is_full());
+        });
+    }
+
+    #[test]
     fn a_tap_between_ui_loops_delivers_press_then_release() {
         native(|port| {
+            port.render_now();
+            let (lease, _) = port.take_frame().unwrap();
+            let before = lease.pixels().rgb888_at(100, 100);
+            assert!(port.is_busy());
             set_pointer(100, 100, true);
             set_pointer(100, 100, false);
             port.poll_pointer();
@@ -1034,6 +1136,9 @@ mod tests {
                 sys::lv_indev_state_t_LV_INDEV_STATE_RELEASED
             );
             assert!(!POINTER_PENDING.load(Ordering::Relaxed));
+            assert!(port.is_busy());
+            assert_eq!(lease.pixels().rgb888_at(100, 100), before);
+            drop(lease);
         });
     }
 }

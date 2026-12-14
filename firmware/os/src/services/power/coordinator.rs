@@ -4,7 +4,7 @@ use crate::services::power::standby::{Command, Policy, State, WakeReason};
 use alloc::{format, string::String};
 use core::{
     cell::{Cell, RefCell},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use embassy_futures::select::{select, Either};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
@@ -29,8 +29,21 @@ struct Request {
     wake_epoch: u32,
 }
 
+// Advisory fast path only. The IRQ stays armed even at the slow poll rate.
+static SLOW_POLL: AtomicBool = AtomicBool::new(false);
+pub(crate) fn screen_off() -> bool {
+    SLOW_POLL.load(Ordering::Relaxed)
+}
 fn with_policy<T>(f: impl FnOnce(&mut Policy) -> T) -> T {
-    critical_section::with(|cs| f(&mut POLICY.borrow_ref_mut(cs)))
+    critical_section::with(|cs| {
+        let mut policy = POLICY.borrow_ref_mut(cs);
+        let before = policy.state();
+        let value = f(&mut policy);
+        if policy.state() != before {
+            SLOW_POLL.store(policy.state() == State::ScreenOff, Ordering::Relaxed);
+        }
+        value
+    })
 }
 
 pub fn wake_for(reason: WakeReason) {

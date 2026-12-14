@@ -1,7 +1,7 @@
 // Flappy Flight on the S31 surface. See LICENSE and SOURCE.json.
 import { open, rgb } from "@dango/sdk/display";
 import { at, boolArg, numberArg, Random, setAt } from "@dango/sdk/game";
-import { buttonPressed, getStringArg, readTouch, tone } from "@dango/sdk/device";
+import { buttonPressed, getStringArg, readTouch, tone, supports } from "@dango/sdk/device";
 import { nowMs, print, sleep } from "@dango/sdk/system";
 
 interface Pipe {
@@ -17,15 +17,17 @@ function pixel(value: number): number {
 export async function main(): Promise<void> {
   const screen = open();
   try {
+    const sound = await supports("output.tone", 1);
     const info = screen.info();
     const width = info.width;
     const height = info.height;
     const duration = numberArg("run_time_ms", 180000, 0);
-    const pin = Math.floor(numberArg("pin", numberArg("button_gpio", -1, -1, 63), -1, 63));
+    const key = Math.floor(numberArg("button", -1, -1, 3));
+    const hasKeys = await supports("input.button", 1);
     const rawMode = await getStringArg("input_mode");
-    const mode = rawMode === "" ? (pin < 0 ? "touch" : "button") : rawMode;
-    const touchEnabled = boolArg("enable_touch", mode !== "button");
-    const buttonEnabled = pin >= 0 && mode !== "touch";
+    const mode = rawMode === "" ? (key < 0 ? "touch" : "button") : rawMode;
+    const touchEnabled = !hasKeys || key < 0 || boolArg("enable_touch", mode !== "button");
+    const buttonEnabled = hasKeys && key >= 0 && mode !== "touch";
     const random = new Random(numberArg("seed", nowMs(), 0));
     const floor = height - 42;
     const birdX = Math.floor(width * 0.26);
@@ -109,7 +111,7 @@ export async function main(): Promise<void> {
       const frames = elapsed / 33;
       last = tick;
       const touch = await readTouch(0);
-      const button = buttonEnabled ? await buttonPressed(pin) : false;
+      const button = buttonEnabled ? await buttonPressed(key) : false;
       const flap = (touchEnabled && touch.presses !== presses) || (button && !held);
       presses = touch.presses;
       held = button;
@@ -123,7 +125,7 @@ export async function main(): Promise<void> {
           state = 1;
         }
         velocity = -7.4;
-        await tone(760, 42);
+        if (sound) await tone(760, 42);
       }
       if (state === 1) {
         const travel = 3.15 * frames;
@@ -155,9 +157,9 @@ export async function main(): Promise<void> {
         if (hit) {
           state = 2;
           birdY = Math.max(radius, Math.min(floor - radius, birdY));
-          await tone(210, 140);
+          if (sound) await tone(210, 140);
         } else if (point) {
-          await tone(1040, 70);
+          if (sound) await tone(1040, 70);
         }
         draw();
         await screen.present();

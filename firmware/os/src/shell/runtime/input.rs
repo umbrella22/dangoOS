@@ -99,11 +99,14 @@ pub(super) async fn pointer(
     // Edge swipes go to the shell; the rest to the fox (Home) or LVGL.
     // Yielding lets producers refill the channel, so retain a finite
     // per-loop bound even while a finger keeps producing new samples.
-    for _ in 0..INPUT_CAPACITY {
+    for index in 0..INPUT_CAPACITY {
         let Ok(event) = INPUT.try_receive() else {
             break;
         };
-        crate::platform::runtime::frequency::device::interaction();
+        // One governor vote per UI drain, not a clock-tree lock on every sample.
+        if index == 0 {
+            crate::platform::runtime::frequency::device::interaction();
+        }
 
         let sample = PointerSample {
             at_ms: (event.at_us / 1000).max(now_ms),

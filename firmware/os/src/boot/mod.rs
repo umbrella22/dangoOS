@@ -27,7 +27,7 @@ use crate::apps::runtime as foreground;
 use crate::shell::runtime as ui;
 use {
     crate::platform::buses::shared_i2c, crate::platform::drivers::display,
-    crate::platform::drivers::subboard, crate::platform::drivers::touch,
+    crate::platform::drivers::subboard,
 };
 use {
     crate::services::display::plane, crate::services::feedback::haptic,
@@ -238,9 +238,6 @@ pub async fn run(spawner: Spawner) {
         .unwrap(),
     );
 
-    let touch = touch::Cst9220::new().await;
-    info!("touch available={}", touch.is_some());
-
     let gpio6 = input::touch_irq_input(peripherals.GPIO6);
 
     // CO5300 tearing-effect output (GPIO43). The panel's TE signal marks the
@@ -263,13 +260,9 @@ pub async fn run(spawner: Spawner) {
     let panel = unsafe { plane::PanelOwner::new(panel) };
     plane_spawner.spawn(plane::plane_task(panel, plane_display, panel_te).unwrap());
     info!("plane on interrupt executor (FROM_CPU_INTR1, priority 2)");
-    match touch {
-        Some(touch) => {
-            spawner.spawn(input::input_task(gpio6, touch).unwrap());
-            info!("R1 hardware tasks spawned: plane, input");
-        }
-        None => info!("R1 hardware tasks spawned: plane (input task disabled)"),
-    }
+    // Probe in the owner task. A transient bus fault must not disable input
+    // until the next reboot or delay the first frame.
+    spawner.spawn(input::input_task(gpio6).unwrap());
 
     // v1.2 subboard bus (I2C1, SDA=GPIO0/SCL=GPIO1, internal pull-ups). It is
     // separate from I2C0, so the 250 ms slot scan cannot contend with touch.

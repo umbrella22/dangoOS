@@ -44,6 +44,7 @@ name = "display_pipeline"
 required-features = ["display-simulator"]
 
 [dependencies]
+embedts-device = { path = "../../vendor/embedts-device" }
 eeg-dsp = { path = "../eeg-dsp" }
 board-s31 = { path = "../platform/s31" }
 boot-contract = { path = "../boot/contract" }

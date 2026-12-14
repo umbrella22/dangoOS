@@ -1075,6 +1075,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedts-device"
+version = "0.1.0"
+
+[[package]]
 name = "embedts-ui-rslvgl"
 version = "0.1.0"
 dependencies = [
@@ -2221,6 +2225,7 @@ dependencies = [
  "embassy-usb",
  "embedded-io 0.7.1",
  "embedded-io-async 0.7.0",
+ "embedts-device",
  "embedts-ui-rslvgl",
  "escope-agent",
  "escope-lvgl",

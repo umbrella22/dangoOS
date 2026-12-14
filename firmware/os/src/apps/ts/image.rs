@@ -5,7 +5,7 @@ use alloc::string::String;
 
 const MAGIC: &[u8; 8] = b"DGTSAOT\0";
 const HEADER: usize = 36;
-pub(crate) const ABI_VERSION: u32 = 4;
+pub(crate) const ABI_VERSION: u32 = embedts_device::abi::VERSION;
 
 #[cfg(target_os = "none")]
 #[used]

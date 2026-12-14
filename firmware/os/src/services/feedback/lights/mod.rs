@@ -74,10 +74,6 @@ const T0L: u16 = 8;
 const T1H: u16 = 8;
 const T1L: u16 = 4;
 
-static GENERATION: AtomicU32 = AtomicU32::new(0);
-pub fn generation() -> u32 {
-    GENERATION.load(Ordering::Acquire)
-}
 static READY: AtomicBool = AtomicBool::new(false);
 static APP_FRAME: critical_section::Mutex<core::cell::RefCell<Option<Frame>>> =
     critical_section::Mutex::new(core::cell::RefCell::new(None));
@@ -201,7 +197,6 @@ pub fn set_enabled(enabled: bool) {
 /// Whether an Interaction board is the active one in the right slot.
 pub fn set_attached(attached: bool) {
     if ATTACHED.swap(attached, Ordering::AcqRel) != attached {
-        GENERATION.fetch_add(1, Ordering::AcqRel);
         app_release();
     }
 }

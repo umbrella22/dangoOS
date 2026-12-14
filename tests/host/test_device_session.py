@@ -7,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+import zlib
 
 from support import FakeSerial, ROOT, SCRIPT, session
 
@@ -101,7 +102,11 @@ class SessionTest(unittest.TestCase):
 
     def test_eeg_upload_waits_for_its_own_file_and_commit_receipts(self):
         api = session.load_api()
-        recording = ROOT / "resources/eeg/seg9-first20s.eeg"
+        # Exercise both the 64 KiB file read boundary and partial USB writes
+        # without depending on any local recording or its contents.
+        payload = bytes(range(256)) * 257
+        recording = Path(self.temp.name) / "upload.bin"
+        recording.write_bytes(payload)
         FakeSerial.replies = [
             b"@ok boot-status ready=1\n@ok eeg-begin\n",
             b"@ok ready another.eeg\n@ok ready replay.eeg\n",
@@ -113,7 +118,9 @@ class SessionTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             api.push_eeg(dev, recording)
         writes = dev.ser.writes
-        self.assertEqual(b"".join(writes[2:-1]), recording.read_bytes())
+        header = f"@mosaico file replay.eeg {len(payload)} {zlib.crc32(payload):08x}\n"
+        self.assertEqual(writes[:2], [b"@mosaico eeg-begin\n", header.encode()])
+        self.assertEqual(b"".join(writes[2:-1]), payload)
         self.assertEqual(writes[-1], b"@mosaico eeg-commit\n")
         self.assertIn("@ok eeg-commit", out.getvalue())
 

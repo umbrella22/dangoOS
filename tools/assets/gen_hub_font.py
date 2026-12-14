@@ -45,7 +45,7 @@ VOICE_BACKEND_SOURCES = {
     CRATE / "src" / "services" / name
     for name in (
         "audio/capture.rs", "voice/network.rs", "voice/protocol/mod.rs",
-        "voice/protocol/responses.rs", "voice/storage.rs", "voice/websocket.rs",
+        "voice/protocol/responses.rs", "voice/storage.rs",
         "voice/sse.rs", "voice/capture.rs", "voice/desktop/device.rs", "voice/deepseek.rs",
     )
 }

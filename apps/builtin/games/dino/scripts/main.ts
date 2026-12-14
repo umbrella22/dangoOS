@@ -1,7 +1,7 @@
 // Procedural Dino Dash. See LICENSE and SOURCE.json.
 import { open, rgb } from "@dango/sdk/display";
 import { at, boolArg, numberArg, Random, setAt } from "@dango/sdk/game";
-import { buttonPressed, getRgbArg, getStringArg, readTouch } from "@dango/sdk/device";
+import { buttonPressed, getRgbArg, getStringArg, readTouch, supports } from "@dango/sdk/device";
 import { nowMs, print, sleep } from "@dango/sdk/system";
 
 interface Obstacle {
@@ -53,10 +53,11 @@ export async function main(): Promise<void> {
     const acceleration = numberArg("scroll_acc", 0.0003, 0, 1);
     const spawnMin = Math.floor(numberArg("spawn_min", 175, 100, 500));
     const spawnMax = Math.floor(numberArg("spawn_max", 300, spawnMin, 800));
-    const pin = Math.floor(numberArg("button_gpio", numberArg("key_gpio", -1, -1, 63), -1, 63));
+    const key = Math.floor(numberArg("button", -1, -1, 3));
+    const hasKeys = await supports("input.button", 1);
     const mode = await getStringArg("input_mode");
-    const touchEnabled = boolArg("enable_touch", mode !== "button");
-    const buttonEnabled = pin >= 0 && boolArg("enable_button", true);
+    const touchEnabled = !hasKeys || key < 0 || boolArg("enable_touch", mode !== "button");
+    const buttonEnabled = hasKeys && key >= 0 && boolArg("enable_button", true);
     const ink = rgb(0x243540);
     const empty = Array.from({ length: 0 }, (_, i) => ({ x: i, width: 0, height: 0, stems: 0, passed: false }));
     let obstacles = empty.slice(0, 0);
@@ -142,7 +143,7 @@ export async function main(): Promise<void> {
       const frames = Math.min(2, Math.max(0.1, (tick - last) / frameMs));
       last = tick;
       const touch = await readTouch(0);
-      const button = buttonEnabled ? await buttonPressed(pin) : false;
+      const button = buttonEnabled ? await buttonPressed(key) : false;
       const jumpPressed = (touchEnabled && touch.presses !== presses) || (button && !held);
       presses = touch.presses;
       held = button;

@@ -94,6 +94,46 @@ impl From<DirtyRect> for Damage {
     }
 }
 
+/// Do not charge every frame a 30 ms timeout if panel TE is absent. Three
+/// consecutive misses allow a short free-running interval; probe again even
+/// when the panel is continuously busy. Standby resets this policy.
+#[cfg(any(test, target_os = "none"))]
+#[derive(Default)]
+pub(super) struct TeSync {
+    misses: u8,
+    retry_ms: u64,
+}
+#[cfg(any(test, target_os = "none"))]
+impl TeSync {
+    pub fn should_wait(&self, now_ms: u64) -> bool {
+        now_ms >= self.retry_ms
+    }
+    pub fn record(&mut self, edge: bool, now_ms: u64) {
+        if edge {
+            *self = Self::default();
+        } else {
+            self.misses = self.misses.saturating_add(1);
+            if self.misses >= 3 {
+                self.retry_ms = now_ms.saturating_add(250);
+            }
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+fn missing_te_backs_off_and_rearms_on_recovery() {
+    let mut sync = TeSync::default();
+    for time in [30, 60, 90] {
+        assert!(sync.should_wait(time));
+        sync.record(false, time);
+    }
+    assert!(!sync.should_wait(339));
+    assert!(sync.should_wait(340));
+    sync.record(true, 341);
+    sync.record(false, 371);
+    assert!(sync.should_wait(372));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

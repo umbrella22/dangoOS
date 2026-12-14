@@ -4,7 +4,6 @@
   "requires": {
     "app.rgb_arg": 1,
     "app.string_arg": 1,
-    "hardware.button": 1,
     "input.wait": 1
   },
   "entry": "scripts/main.ts",
@@ -12,5 +11,8 @@
   "icon": "assets/icon.jpg",
   "args": {},
   "order": 10,
-  "visible": true
+  "visible": true,
+  "optional": {
+    "input.button": 1
+  }
 }

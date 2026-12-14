@@ -63,19 +63,10 @@ pub(crate) use device::*;
 mod device {
     use super::super::{device::clock_us, input};
     use super::{Ring, Sample};
-    pub(crate) struct Packet {
-        bytes: [u8; 96],
-        len: usize,
-    }
-    impl Packet {
-        pub(super) fn put(&mut self, word: u32) {
-            self.bytes[self.len..self.len + 4].copy_from_slice(&word.to_le_bytes());
-            self.len += 4;
-        }
-        pub(crate) fn as_slice(&self) -> &[u8] {
-            &self.bytes[..self.len]
-        }
-    }
+    use core::sync::atomic::{AtomicBool, Ordering};
+    // Skip the cross-core lock when no app subscribes. Ring.active, checked
+    // under the lock, remains authoritative across STOP.
+    static SUBSCRIBED: AtomicBool = AtomicBool::new(false);
     use core::cell::RefCell;
     use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
     static RING: critical_section::Mutex<RefCell<Ring>> =
@@ -83,6 +74,9 @@ mod device {
     static EVENT: Signal<CriticalSectionRawMutex, ()> = Signal::new();
     static TOUCH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
     pub(crate) fn publish(at: u64, accel: Option<[i16; 3]>, gyro: Option<[i16; 3]>) {
+        if !SUBSCRIBED.load(Ordering::Acquire) {
+            return;
+        }
         if critical_section::with(|cs| {
             RING.borrow_ref_mut(cs).push(Sample {
                 at: at as u32,
@@ -98,17 +92,21 @@ mod device {
         EVENT.signal(());
     }
     pub(crate) fn reset() {
-        critical_section::with(|cs| *RING.borrow_ref_mut(cs) = Ring::EMPTY);
+        critical_section::with(|cs| {
+            SUBSCRIBED.store(false, Ordering::Release);
+            *RING.borrow_ref_mut(cs) = Ring::EMPTY;
+        });
         EVENT.reset();
         TOUCH.reset();
     }
-    pub(crate) async fn read(motion: bool, timeout: u32, live: u32, peak: u32) -> Packet {
+    async fn wait(motion: bool, timeout: u32) {
         use embassy_time::{with_timeout, Duration};
         // Arm before checking readiness. The signal preserves edges during the race to wait.
         let ready = motion
             && critical_section::with(|cs| {
                 let mut r = RING.borrow_ref_mut(cs);
                 r.active = true;
+                SUBSCRIBED.store(true, Ordering::Release);
                 r.len != 0
             });
         let signal = if motion { &EVENT } else { &TOUCH };
@@ -117,46 +115,30 @@ mod device {
         } else {
             signal.reset();
         }
-        let (sample, seq, lost, pending) = if motion {
-            critical_section::with(|cs| RING.borrow_ref_mut(cs).pop())
-        } else {
-            (None, 0, 0, 0)
-        };
-        let touch = input::snapshot();
-        let mut bytes = Packet {
-            bytes: [0; 96],
-            len: 0,
-        };
-        let mut put = |v: u32| bytes.put(v);
-        for word in touch.words() {
-            put(word)
+    }
+    pub(crate) async fn touch(timeout: u32) -> embedts_device::Touch {
+        wait(false, timeout).await;
+        input::snapshot().sample()
+    }
+    pub(crate) async fn read(timeout: u32, live: u32, peak: u32) -> embedts_device::Motion {
+        wait(true, timeout).await;
+        let (sample, sequence, dropped, pending) =
+            critical_section::with(|cs| RING.borrow_ref_mut(cs).pop());
+        embedts_device::Motion {
+            touch: input::snapshot().sample(),
+            sequence,
+            dropped,
+            pending: pending as u32,
+            sample_ms: sample.map(|s| s.at),
+            accel_mg: sample.and_then(|s| s.accel).map(|axes| axes.map(i32::from)),
+            gyro_dps: sample.and_then(|s| s.gyro).map(|axes| axes.map(i32::from)),
+            magnetic_ut: crate::services::input::sensors::sample(|hw| {
+                (hw.valid & 16 != 0).then_some(hw.magnetic)
+            })
+            .flatten(),
+            heap_bytes: live,
+            peak_bytes: peak,
         }
-        if motion {
-            let hw = crate::services::input::sensors::hardware_snapshot();
-            let accel = sample.and_then(|s| s.accel);
-            let gyro = sample.and_then(|s| s.gyro);
-            put(seq);
-            put(lost);
-            put(pending as u32);
-            put(sample.map_or(0, |s| s.at));
-            put(u32::from(accel.is_some())
-                | (u32::from(gyro.is_some()) << 1)
-                | (hw.valid & 16)
-                | (u32::from(sample.is_some()) << 2));
-            for axis in accel
-                .unwrap_or_default()
-                .into_iter()
-                .chain(gyro.unwrap_or_default())
-            {
-                put(axis as i32 as u32)
-            }
-            for axis in hw.magnetic {
-                put(axis.to_bits())
-            }
-            put(live);
-            put(peak);
-        }
-        bytes
     }
     pub(crate) fn time_ms() -> u32 {
         (clock_us() / 1000) as u32

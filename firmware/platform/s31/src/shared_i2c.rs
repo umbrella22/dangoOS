@@ -55,10 +55,9 @@ unsafe impl Send for AsyncSlot {}
 static SHARED_I2C_ASYNC: AsyncMutex<CriticalSectionRawMutex, AsyncSlot> =
     AsyncMutex::new(AsyncSlot(RefCell::new(None)));
 
-// I2C0 has three concurrent users: touch, sensors and the audio codec. Boot
-// initialization is the fourth possible caller. FIFO admission prevents a
-// sensor transaction chain from reacquiring the non-fair mutex ahead of touch.
-type MainAdmission = FairSemaphore<CriticalSectionRawMutex, 4>;
+// Touch, sensors, gauge, codec, camera and startup probes can overlap.
+// FIFO admission keeps a sensor chain from reacquiring ahead of touch.
+type MainAdmission = FairSemaphore<CriticalSectionRawMutex, { crate::I2C_WAITERS }>;
 static MAIN_ADMISSION: MainAdmission = MainAdmission::new(1);
 struct MainBusGuard {
     // Drop the slot before returning its admission permit.
@@ -71,16 +70,18 @@ impl core::ops::Deref for MainBusGuard {
         &self.slot
     }
 }
-async fn main_bus_lock() -> MainBusGuard {
+// A saturated queue is a transient transfer error, not an absent bus
+// (None) and never a reason to panic the whole firmware.
+async fn main_bus_lock() -> Result<MainBusGuard, I2cError> {
     let admission = MAIN_ADMISSION
         .acquire(1)
         .await
-        .expect("I2C0 has at most four concurrent callers");
+        .map_err(|_| I2cError::ExecutionIncomplete)?;
     let slot = SHARED_I2C_ASYNC.lock().await;
-    MainBusGuard {
+    Ok(MainBusGuard {
         slot,
         _admission: admission,
-    }
+    })
 }
 
 /// v1.2 扩展槽异步槽位（I2C1: 左右槽 EEPROM 与模块外设）。
@@ -115,7 +116,10 @@ fn install_slot(
 
 /// 异步写事务，持有总线直到完成；总线未安装时返回 `None`。
 pub async fn write_async(addr: u8, bytes: &[u8]) -> Option<Result<(), I2cError>> {
-    let guard = main_bus_lock().await;
+    let guard = match main_bus_lock().await {
+        Ok(guard) => guard,
+        Err(error) => return Some(Err(error)),
+    };
     let mut borrow = guard.0.borrow_mut();
     let i2c = borrow.as_mut()?;
     Some(
@@ -128,7 +132,10 @@ pub async fn write_async(addr: u8, bytes: &[u8]) -> Option<Result<(), I2cError>>
 
 /// 异步读事务，持有总线直到完成；总线未安装时返回 `None`。
 pub async fn read_async(addr: u8, bytes: &mut [u8]) -> Option<Result<(), I2cError>> {
-    let guard = main_bus_lock().await;
+    let guard = match main_bus_lock().await {
+        Ok(guard) => guard,
+        Err(error) => return Some(Err(error)),
+    };
     let mut borrow = guard.0.borrow_mut();
     let i2c = borrow.as_mut()?;
     Some(
@@ -148,7 +155,10 @@ pub async fn touch_report_async(
     report: &mut [u8],
     ack: Option<u8>,
 ) -> Option<Result<(), I2cError>> {
-    let guard = main_bus_lock().await;
+    let guard = match main_bus_lock().await {
+        Ok(guard) => guard,
+        Err(error) => return Some(Err(error)),
+    };
     let mut borrow = guard.0.borrow_mut();
     let i2c = borrow.as_mut()?;
     let result = async {
@@ -181,7 +191,10 @@ pub async fn write_read_async(
     write: &[u8],
     read: &mut [u8],
 ) -> Option<Result<(), I2cError>> {
-    let guard = main_bus_lock().await;
+    let guard = match main_bus_lock().await {
+        Ok(guard) => guard,
+        Err(error) => return Some(Err(error)),
+    };
     let mut borrow = guard.0.borrow_mut();
     let i2c = borrow.as_mut()?;
     Some(
@@ -253,7 +266,10 @@ pub async fn write_reg_at_khz_async(
     value: u8,
     khz: u32,
 ) -> Option<Result<(), I2cError>> {
-    let guard = main_bus_lock().await;
+    let guard = match main_bus_lock().await {
+        Ok(guard) => guard,
+        Err(error) => return Some(Err(error)),
+    };
     let mut borrow = guard.0.borrow_mut();
     let i2c = borrow.as_mut()?;
     let changed = khz != MAIN_BUS_FREQUENCY_KHZ;
@@ -276,7 +292,10 @@ async fn read_regs_mode_async(
     khz: u32,
     split: bool,
 ) -> Option<Result<(), I2cError>> {
-    let guard = main_bus_lock().await;
+    let guard = match main_bus_lock().await {
+        Ok(guard) => guard,
+        Err(error) => return Some(Err(error)),
+    };
     let mut borrow = guard.0.borrow_mut();
     let i2c = borrow.as_mut()?;
     let changed = khz != MAIN_BUS_FREQUENCY_KHZ;

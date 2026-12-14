@@ -18,6 +18,7 @@ pub(crate) enum Slide {
 
 pub(crate) struct Frames {
     pub slide: Slide,
+    pointer_until: Option<u64>,
     pub clear_on_fox: bool,
     pub last_camera_frame: u32,
     pub last_eeg: Option<crate::services::eeg::Stamp>,
@@ -30,6 +31,7 @@ impl Frames {
     pub const fn new() -> Self {
         Self {
             slide: Slide::Idle,
+            pointer_until: None,
             clear_on_fox: false,
             last_camera_frame: 0,
             last_eeg: None,
@@ -67,6 +69,13 @@ impl Frames {
         let script_screen = is_external_page(app.page()) && foreground::screen_open();
         if !script_screen {
             port.discard_spare_shadow();
+        }
+        if app.page() == Page::Home || self.slide != Slide::Idle || script_screen {
+            self.pointer_until = None;
+        } else if port.poll_pointer() {
+            // Dispatch input on the UI thread even while DMA owns the shadow.
+            // Keep the first small visual response interactive for up to 50 ms.
+            self.pointer_until = Some(now_ms.saturating_add(50));
         }
         if app.page() == Page::Home {
             if let Some(canvas) = control.take_frame() {
@@ -159,7 +168,6 @@ impl Frames {
                 }
                 port.render_now();
             }
-            port.poll_pointer();
             #[cfg(feature = "display-metrics")]
             let poll_flush = lvgl_port::take_flush_stats();
             #[cfg(feature = "display-metrics")]
@@ -269,7 +277,11 @@ impl Frames {
                     at: Some((0, 0)),
                     damage: Some(damage),
                     clear_outside: false,
-                    urgent: false,
+                    urgent: self
+                        .pointer_until
+                        .take()
+                        .is_some_and(|until| now_ms <= until)
+                        && damage.pixels() <= WIDTH * HEIGHT / 8,
                 });
             }
         }

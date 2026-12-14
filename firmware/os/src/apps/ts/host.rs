@@ -48,19 +48,6 @@ pub(super) fn unsigned_integer(value: &Value) -> Option<u32> {
     (number == f64::from(integer)).then_some(integer)
 }
 
-pub(super) fn button_pressed(hardware: &app_host::HardwareSnapshot, pin: u32) -> bool {
-    match pin {
-        7 => hardware.onboard.ready != 0 && hardware.onboard.pressed[0] != 0,
-        61 => hardware.onboard.ready != 0 && hardware.onboard.pressed[1] != 0,
-        _ if hardware.valid & (1 << 6) != 0 => hardware
-            .button_pins
-            .iter()
-            .position(|&gpio| u32::try_from(gpio) == Ok(pin))
-            .is_some_and(|key| hardware.button_pressed[key] != 0),
-        _ => false,
-    }
-}
-
 pub(super) fn rgb_argument(value: &Value) -> Option<u32> {
     ["r", "g", "b"].into_iter().try_fold(0, |rgb, component| {
         let channel = value[component].as_f64()? as u8;
@@ -229,25 +216,6 @@ mod tests {
                 None
             ]
         );
-    }
-
-    #[test]
-    fn gpio_reads_only_sampled_onboard_and_slot_keys() {
-        let mut snapshot = app_host::HardwareSnapshot {
-            button_pins: [10, 11],
-            button_pressed: [1, 0],
-            ..Default::default()
-        };
-        snapshot.onboard.pressed = [0, 1];
-        assert!(!button_pressed(&snapshot, 10));
-        assert!(!button_pressed(&snapshot, 61));
-        snapshot.valid |= 1 << 6;
-        snapshot.onboard.ready = 1;
-        assert!(button_pressed(&snapshot, 10));
-        assert!(!button_pressed(&snapshot, 11));
-        assert!(!button_pressed(&snapshot, 7));
-        assert!(button_pressed(&snapshot, 61));
-        assert!(!button_pressed(&snapshot, 25));
     }
 
     #[test]

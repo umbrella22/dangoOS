@@ -56,8 +56,10 @@ use {
 static HARDWARE_SNAPSHOT: critical_section::Mutex<
     core::cell::RefCell<Option<crate::services::input::snapshot::HardwareSnapshot>>,
 > = critical_section::Mutex::new(core::cell::RefCell::new(None));
-pub fn hardware_snapshot() -> crate::services::input::snapshot::HardwareSnapshot {
-    critical_section::with(|cs| (*HARDWARE_SNAPSHOT.borrow_ref(cs)).unwrap_or_default())
+/// Project a small value instead of copying the button history under the
+/// cross-core lock. The closure must not block, allocate or access a driver.
+pub(crate) fn sample<T: Copy>(read: impl FnOnce(&app_host::HardwareSnapshot) -> T) -> Option<T> {
+    critical_section::with(|cs| HARDWARE_SNAPSHOT.borrow_ref(cs).as_ref().map(read))
 }
 fn store_hardware_snapshot(snapshot: crate::services::input::snapshot::HardwareSnapshot) {
     critical_section::with(|cs| *HARDWARE_SNAPSHOT.borrow_ref_mut(cs) = Some(snapshot));

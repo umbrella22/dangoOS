@@ -25,9 +25,14 @@ pub(crate) fn accepted(id: u32) {
 }
 fn status() -> String {
     let audio = crate::services::audio::task::snapshot();
-    let hardware = crate::services::input::sensors::hardware_snapshot();
-    let battery = (hardware.valid & 32 != 0).then_some(hardware.soc);
-    let voltage = (hardware.valid & 32 != 0).then_some(hardware.voltage_mv);
+    let (battery, voltage) = crate::services::input::sensors::sample(|hardware| {
+        let valid = hardware.valid & 32 != 0;
+        (
+            valid.then_some(hardware.soc),
+            valid.then_some(hardware.voltage_mv),
+        )
+    })
+    .unwrap_or_default();
     serde_json::json!({"ok":true,"volume_percent":audio.volume,"muted":audio.muted,
         "speaker_output_ceiling_db":audio.output_ceiling.db(),
         "brightness_percent":crate::services::display::plane::brightness(),

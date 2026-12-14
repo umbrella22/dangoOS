@@ -254,6 +254,7 @@ async fn run_plane(
     super::diagnostics::sample_te(&mut te).await;
     #[cfg(feature = "display-metrics")]
     let mut frame_id = 0u32;
+    let mut sync = super::damage::TeSync::default();
 
     loop {
         #[cfg(feature = "embedscope")]
@@ -278,6 +279,7 @@ async fn run_plane(
             Either::First(sleep) => {
                 // Return every queued canvas lease before acknowledging standby.
                 JOBS.reset();
+                sync = Default::default();
                 home_panel = Default::default();
                 let cycle = crate::services::power::coordinator::cycle();
                 let result = if sleep {
@@ -326,6 +328,11 @@ async fn run_plane(
         if matches!(job.canvas, Frame::Screen(_)) {
             if let Some(ref mut damage) = job.damage {
                 damage.merge(pending_screen);
+                // A repeated native frame can be skipped only here, after
+                // restoring any damage from failed/replaced/wake frames.
+                if damage.is_empty() {
+                    continue;
+                }
             }
         }
 
@@ -335,12 +342,25 @@ async fn run_plane(
         let started_us = crate::platform::runtime::time::now_us();
         #[cfg(feature = "display-metrics")]
         let _ = panel.take_stats();
-        // Native local updates can bypass phase waiting in the opt-in latency
-        // experiment. Whole pages, slides and Home keep their normal TE policy.
+        // Decide after damage recovery: a small tap can become a full repaint.
+        // The opt-in experiment additionally bypasses TE for larger local updates.
         let local = matches!(job.canvas, Frame::Screen(_))
             && job.damage.is_some_and(|d| d.pixels() <= WIDTH * HEIGHT / 2);
-        if !job.urgent && !(cfg!(feature = "display-low-latency") && local) {
-            let _ = select(te.wait_for_rising_edge(), Timer::after(TE_TIMEOUT)).await;
+        let interactive = job.urgent
+            && match job.canvas {
+                Frame::Pool(_) => true,
+                Frame::Screen(_) => job.damage.is_some_and(|d| d.pixels() <= WIDTH * HEIGHT / 8),
+                Frame::Slide { .. } => false,
+            };
+        if !interactive
+            && !(cfg!(feature = "display-low-latency") && local)
+            && sync.should_wait(embassy_time::Instant::now().as_millis())
+        {
+            let edge = matches!(
+                select(te.wait_for_rising_edge(), Timer::after(TE_TIMEOUT)).await,
+                Either::First(_)
+            );
+            sync.record(edge, embassy_time::Instant::now().as_millis());
         }
         #[cfg(feature = "display-metrics")]
         let te_us = frame_started.elapsed().as_micros();

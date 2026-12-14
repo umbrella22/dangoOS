@@ -2,7 +2,6 @@
   "schema_version": 1,
   "id": "2048",
   "requires": {
-    "audio.tone": 1,
     "input.wait": 1
   },
   "entry": "scripts/main.ts",
@@ -35,5 +34,8 @@
       "zh-cn": "滑动合并相同数字，挑战 2048。配有方块滑动动画和像素风格音效。"
     }
   },
-  "icon": "assets/icon.jpg"
+  "icon": "assets/icon.jpg",
+  "optional": {
+    "output.tone": 1
+  }
 }

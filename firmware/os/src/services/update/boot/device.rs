@@ -118,7 +118,21 @@ pub fn selftest(boot_ready: bool) {
             crate::platform::runtime::crashlog::Stage::AppScan,
         );
     if ready && !VM_OK.load(Ordering::Acquire) {
-        VM_OK.store(exercise_vm(), Ordering::Release);
+        // A failed mapping must not park the sibling core and flush caches
+        // on every UI tick. Never run the probe while holding the health lock.
+        let now = Instant::now().as_millis();
+        if !critical_section::with(|cs| HEALTH.borrow_ref(cs).retry_due(now)) {
+            return;
+        }
+        if !exercise_vm() {
+            let delay = critical_section::with(|cs| {
+                HEALTH.borrow_ref_mut(cs).failed(Instant::now().as_millis())
+            });
+            log::warn!("boot: native selftest failed; retry in {delay} ms");
+            return;
+        }
+        critical_section::with(|cs| HEALTH.borrow_ref_mut(cs).probe_succeeded());
+        VM_OK.store(true, Ordering::Release);
     }
     let healthy = ready
         && VM_OK.load(Ordering::Acquire)

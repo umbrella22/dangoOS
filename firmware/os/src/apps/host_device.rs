@@ -1,22 +1,5 @@
 //! Engine-independent device snapshots and output routing.
 use app_host::esp_err;
-pub fn hardware_snapshot() -> app_host::HardwareSnapshot {
-    let mut snapshot = crate::services::input::sensors::hardware_snapshot();
-    snapshot.onboard = crate::services::power::button_task::snapshot();
-    snapshot.led_generation = crate::services::feedback::lights::generation();
-    if crate::services::feedback::haptic::available() {
-        snapshot.available |= 32;
-    } else {
-        snapshot.available &= !32;
-    }
-    if crate::services::feedback::lights::available() {
-        snapshot.available |= 16;
-    } else {
-        snapshot.available &= !16;
-    }
-    snapshot
-}
-
 pub fn hardware_request(request: app_host::HardwareRequest) -> Result<(), i32> {
     use crate::companion::behavior::affect::HapticPattern;
     use app_host::{HapticPreset, HardwareRequest};

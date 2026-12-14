@@ -91,7 +91,7 @@ enum Wait {
     Present,
     Json(JsonRequest),
     View(Vec<u8>),
-    Input(bool, u32),
+    Device(embedts_device::Command),
 }
 
 struct JsonRequest {
@@ -142,7 +142,7 @@ struct Session<'a> {
     wait: Cell<Option<Wait>>,
     reply: Cell<i32>,
     service_reply: RefCell<Option<Result<Vec<u8>, HostError>>>,
-    input_reply: RefCell<Option<super::motion::Packet>>,
+    device_reply: RefCell<Option<embedts_device::Packet>>,
 }
 
 impl Session<'_> {
@@ -166,7 +166,7 @@ impl Session<'_> {
             reply,
             request_json,
             request_view,
-            request_input,
+            request_device,
             reply_service,
         }
     }
@@ -250,8 +250,6 @@ impl Session<'_> {
     }
 
     async fn json(&self, request: JsonRequest, root: &str) -> Result<Vec<u8>, HostError> {
-        use crate::apps::host_device as device;
-        use app_host::{HapticPreset, HardwareRequest};
         if controls_blocked() {
             return Err(stopped());
         }
@@ -295,33 +293,6 @@ impl Session<'_> {
                     .ok_or_else(|| host::invalid("invalid RGB fallback"))?;
                 json!(host::rgb_argument(&app_args[host::text(&args[0])?]).unwrap_or(fallback))
             }
-            "hardware.button" => {
-                let args = host::arguments(args)?;
-                host::count(&args, 1)?;
-                let pin = host::unsigned_integer(&args[0])
-                    .filter(|&gpio| gpio <= 63)
-                    .ok_or_else(|| host::invalid("invalid button GPIO"))?;
-                json!(host::button_pressed(&device::hardware_snapshot(), pin))
-            }
-            "hardware.snapshot" => {
-                host::count(&host::arguments(args)?, 0)?;
-                json!(device::hardware_snapshot())
-            }
-            "hardware.feedback" => {
-                host::count(&host::arguments(args)?, 0)?;
-                let lights = device::hardware_request(HardwareRequest::LedFrame([[24, 12, 0]; 6]));
-                let haptic =
-                    device::hardware_request(HardwareRequest::Haptic(HapticPreset::Satisfied));
-                json!(lights.is_ok() || haptic.is_ok())
-            }
-            "audio.tone" => {
-                let args = host::arguments(args)?;
-                host::count(&args, 2)?;
-                let accepted = host::unsigned_integer(&args[0])
-                    .zip(host::unsigned_integer(&args[1]))
-                    .is_some_and(|(hz, ms)| crate::services::audio::task::play_tone(hz, ms));
-                json!(accepted)
-            }
             _ => return Err(host::invalid("unsupported native host operation")),
         };
         Ok(value.to_string().into_bytes())
@@ -335,18 +306,29 @@ impl Session<'_> {
                 self.service_reply.replace(Some(result));
                 return !controls_blocked();
             }
-            Wait::Input(motion, timeout) => {
-                let read = super::motion::read(
-                    motion,
-                    timeout,
-                    LIVE.load(Ordering::Relaxed),
-                    PEAK.load(Ordering::Relaxed),
-                );
-                let result = match select(wait_for_stop(), read).await {
-                    Either::First(()) => return false,
-                    Either::Second(bytes) => bytes,
+            Wait::Device(command) => {
+                if controls_blocked() {
+                    return false;
+                }
+                let provider = super::peripherals::Peripherals {
+                    live: LIVE.load(Ordering::Relaxed),
+                    peak: PEAK.load(Ordering::Relaxed),
                 };
-                self.input_reply.replace(Some(result));
+                match select(
+                    wait_for_stop(),
+                    embedts_device::dispatch(&provider, command),
+                )
+                .await
+                {
+                    Either::First(()) => return false,
+                    Either::Second(Some(packet)) => {
+                        self.device_reply.replace(Some(packet));
+                    }
+                    Either::Second(None) => {
+                        self.service_reply
+                            .replace(Some(Err(host::invalid("device service unavailable"))));
+                    }
+                }
                 return !controls_blocked();
             }
             Wait::View(request) => {
@@ -532,21 +514,18 @@ unsafe extern "C" fn request_view(context: *const c_void, bytes: abi::Bytes) -> 
     )
 }
 
-unsafe extern "C" fn request_input(context: *const c_void, kind: u32, timeout_ms: u32) -> i32 {
-    if kind > 1 {
+unsafe extern "C" fn request_device(context: *const c_void, op: u32, arg: u32) -> i32 {
+    let Some(command) = embedts_device::Command::decode(op, arg) else {
         return abi::FAILED;
-    }
-    request_service(
-        unsafe { session(context) },
-        Wait::Input(kind == 1, timeout_ms),
-    )
+    };
+    request_service(unsafe { session(context) }, Wait::Device(command))
 }
 
 fn request_service(session: &Session<'_>, request: Wait) -> i32 {
     let status = session.request(request);
     if status == abi::COMPLETE {
         session.service_reply.replace(None);
-        session.input_reply.replace(None);
+        session.device_reply.replace(None);
     }
     status
 }
@@ -554,7 +533,7 @@ fn request_service(session: &Session<'_>, request: Wait) -> i32 {
 unsafe extern "C" fn reply_service(context: *const c_void, output: *mut abi::ServiceReply) {
     let session = unsafe { session(context) };
     let reply = session.service_reply.borrow();
-    let input = session.input_reply.borrow();
+    let input = session.device_reply.borrow();
     let (code, bytes) = match reply.as_ref() {
         Some(Ok(value)) => (abi::COMPLETE, value.as_slice()),
         Some(Err(error)) => (error.code, error.message.as_bytes()),
@@ -594,7 +573,7 @@ pub(super) async fn run(app: &NativeApp) -> Result<(), String> {
         wait: Cell::new(None),
         reply: Cell::new(abi::FAILED),
         service_reply: RefCell::new(None),
-        input_reply: RefCell::new(None),
+        device_reply: RefCell::new(None),
     };
     let api = session.api(app.args_json.as_bytes());
     let mut state = core::ptr::null_mut();

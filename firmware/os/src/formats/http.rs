@@ -181,6 +181,7 @@ impl<R: Read> Response<R> {
         }
     }
     /// Change transport settings without discarding prefetched response bytes.
+    #[cfg(target_os = "none")]
     pub(crate) fn reader_mut(&mut self) -> &mut R {
         &mut self.reader
     }

@@ -1,4 +1,5 @@
 //! Versioned services are independent of the binary loader ABI.
+use super::peripherals::SERVICES as PERIPHERALS;
 use crate::formats::manifest_json::{Spanned, Value};
 use alloc::{format, string::String};
 
@@ -7,14 +8,8 @@ const SERVICES: &[&str] = &[
     "display",
     "view",
     "storage",
-    "input.wait",
-    "sensor.motion",
-    "hardware.button",
-    "hardware.snapshot",
-    "hardware.feedback",
     "app.string_arg",
     "app.rgb_arg",
-    "audio.tone",
     "photos.draw",
     "photos.list",
     "photos.remove",
@@ -23,6 +18,7 @@ fn available(id: &str) -> impl Iterator<Item = &'static str> + '_ {
     SERVICES
         .iter()
         .copied()
+        .chain(PERIPHERALS.iter().map(|service| service.name()))
         .filter(move |name| id == "photo" || !name.starts_with("photos."))
 }
 pub(crate) fn supports(id: &str, name: &str, version: u32) -> bool {

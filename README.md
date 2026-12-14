@@ -62,7 +62,7 @@ python3 tools/device/console.py voice-config-push /path/to/private-voice.json --
 python3 tools/device/console.py voice-status --port RUNTIME_PORT
 ```
 
-`configured=1` 表示设备已读取有效配置。v0.7.0 的录音转写、模型回复和语音合成共用 `chat.api_key`。原来使用其他服务地址的设备需要更新 `chat` 配置，旧的 `asr` 段会被忽略。密钥随配置保存在设备的 NAND 中，发布镜像和安装包不附带密钥。
+`configured=1` 表示设备已读取有效配置。从 v0.7.0 起，录音转写、模型回复和语音合成共用 `chat.api_key`。原来使用其他服务地址的设备需要更新 `chat` 配置，旧的 `asr` 段会被忽略。密钥随配置保存在设备的 NAND 中，发布镜像和安装包不附带密钥。
 
 ## 设置就在手边
 
@@ -80,7 +80,7 @@ python3 tools/device/console.py voice-status --port RUNTIME_PORT
 
 支持 **ESP-Mosaico V1.2 / ESP32-S31**，配备 480 × 480 AMOLED 触摸屏、16 MiB NOR 与 128 MiB NAND。左槽相机等功能需要对应扩展模块。
 
-0.9.0 开发版使用独立 Recovery 与 `S31ONE03` 布局。**跨代升级使用匹配的 full ZIP**，同时安装 v4 团子和字体；旧应用需用 EmbedTS 0.5.0 重编为 ABI 4。`main` 用于同代固件更新。安装前核对 `SHA256SUMS`，并备份需要保留的 NOR 内容。
+[dangoOS v0.9.0](tools/release/notes/v0.9.0.md) 使用独立 Recovery 与 `S31ONE03` 布局。**跨代升级使用匹配的 full ZIP**，同时安装 v4 团子和字体；旧应用需用 EmbedTS 0.5.0 重编为 ABI 4。`main` 用于同代固件更新。安装前核对 `SHA256SUMS`，并备份需要保留的 NOR 内容。
 
 | 安装包       | 用途                                                                                 |
 | ------------ | ------------------------------------------------------------------------------------ |
@@ -97,7 +97,7 @@ python3 install.py --flash-port ROM_PORT --port RUNTIME_PORT
 
 将 `ROM_PORT` 换成下载模式端口，将 `RUNTIME_PORT` 换成启动后的 USB 端口，例如 `/dev/cu.usbmodem…`、`/dev/ttyACM0` 或 `COM3`。安装器会依次刷入系统、等待启动、安装配套团子与匹配字体。全量刷写覆盖 NOR 系统内容，独立 NAND 中的照片、存档和偏好保留。全新 NAND 需要显式初始化，具体参数见包内 `INSTALL.md`。
 
-已经采用 `S31ONE03` 的设备可以使用设置中的无线更新。无线更新保留现有团子资源；需要同步新版团子时，在任一发布 ZIP 的解压目录执行：
+已经运行 ABI 4 固件的 `S31ONE03` 设备可以使用设置中的无线更新。无线更新保留现有团子资源；需要同步新版团子时，在任一发布 ZIP 的解压目录执行：
 
 ```sh
 python3 install.py --port RUNTIME_PORT

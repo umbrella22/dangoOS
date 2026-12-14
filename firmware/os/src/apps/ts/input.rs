@@ -34,17 +34,15 @@ impl Touch {
     };
 
     #[cfg(target_os = "none")]
-    pub(super) fn words(&self) -> [u32; 8] {
-        [
-            self.presses,
-            self.releases,
-            self.pressed as u32,
-            self.start_x as u32,
-            self.start_y as u32,
-            self.end_x as u32,
-            self.end_y as u32,
-            self.at,
-        ]
+    pub(super) fn sample(self) -> embedts_device::Touch {
+        embedts_device::Touch {
+            presses: self.presses,
+            releases: self.releases,
+            pressed: self.pressed,
+            start: [self.start_x, self.start_y],
+            end: [self.end_x, self.end_y],
+            edge_ms: self.at,
+        }
     }
     fn update(&mut self, x: i32, y: i32, pressed: bool) {
         match (self.pressed, pressed) {

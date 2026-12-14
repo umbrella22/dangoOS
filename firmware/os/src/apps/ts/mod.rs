@@ -1,6 +1,6 @@
 //! EmbedTS native application format and device runtime.
 #[cfg(target_os = "none")]
-mod abi;
+use embedts_device::abi;
 #[cfg(target_os = "none")]
 mod board;
 pub(crate) mod capabilities;
@@ -17,5 +17,6 @@ mod input;
 pub(crate) mod motion;
 #[cfg(target_os = "none")]
 mod native;
+mod peripherals;
 #[cfg(any(target_os = "none", test))]
 mod photos;

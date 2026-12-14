@@ -11,7 +11,7 @@ def check():
     lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
     leaked = [p["name"] for p in lock["package"]
               if p["name"].startswith(("embedts-", "tsrs_", "quickjs", "lua-engine", "mlua"))
-              and p["name"] != "embedts-ui-rslvgl"]
+              and p["name"] not in {"embedts-ui-rslvgl", "embedts-device"}]
     assert not leaked, leaked
     sources = [ROOT / p for p in ("firmware", "tools", "tests")]
     assert not [p for folder in sources for pattern in ("*.ts", "*.tsx", "*.mts", "*.cts")

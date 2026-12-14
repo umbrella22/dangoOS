@@ -161,8 +161,8 @@ pub fn toggle() -> bool {
         });
         if let Some(id) = finishing {
             FINISH.store(true, Ordering::Release);
-            // Stop the producer even while DNS/TLS/WebSocket is connecting.
-            // The network consumer still drains this session's complete tail.
+            // Close this capture session before batch transcription reads it.
+            // The audio task keeps the final samples up to the end fence.
             audio::capture::finish(id);
             REVISION.fetch_add(1, Ordering::Release);
         } else {
