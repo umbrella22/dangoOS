@@ -1,7 +1,7 @@
 //! Own the EmbedTS foreground screen on the LVGL task.
 use crate::apps::runtime as script;
 use crate::shell::theme::{
-    font::HUB_20,
+    font::{HUB_20, HUB_24, HUB_30},
     tokens::{BG, TEXT},
 };
 use alloc::{string::String, vec::Vec};
@@ -83,7 +83,11 @@ impl Service {
             lv::lv_obj_set_style_text_font(object, HUB_20.as_raw(), 0);
         }
         let mut screen = Screen {
-            adapter: unsafe { Adapter::new(root) },
+            adapter: unsafe {
+                Adapter::new(root)
+                    .with_budget(wire::WIDGETS_MAX)
+                    .with_fonts([HUB_20.as_raw(), HUB_24.as_raw(), HUB_30.as_raw()])
+            },
             root: ScreenRoot { root, previous },
         };
         let reply = screen.adapter.request(request)?;

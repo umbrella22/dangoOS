@@ -6,18 +6,104 @@ pub const RENDER: u8 = 2;
 pub const POLL_ACTIONS: u8 = 3;
 /// Separate `view.unmount` v1 capability, not implied by the original View service.
 pub const UNMOUNT: u8 = 4;
-pub const WIDGETS_MAX: usize = 16;
+/// Value-bearing event pairs are only requested for interactive controls.
+pub const POLL_VALUES: u8 = 5;
+pub const BASE_WIDGETS: usize = 16;
+pub const WIDGETS_MAX: usize = 32;
 pub const EVENTS_MAX: usize = 256;
 pub const REQUEST_BYTES_MAX: usize = 16 * 1024;
 
 const POSITION: u8 = 1;
 const SIZE: u8 = 2;
 const TEXT: u8 = 4;
+const VALUE: u8 = 8;
+const STYLED: u8 = 0x80;
 
 type Result<T> = core::result::Result<T, &'static str>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Kind {
+    #[default]
+    Label,
+    Button,
+    Switch,
+    Slider,
+    Progress,
+    Image,
+    Icon,
+}
+impl Kind {
+    pub fn interactive(self) -> bool {
+        matches!(self, Self::Switch | Self::Slider)
+    }
+    pub fn has_value(self) -> bool {
+        self.interactive() || self == Self::Progress
+    }
+    pub fn has_text(self) -> bool {
+        matches!(self, Self::Label | Self::Button | Self::Icon)
+    }
+    pub fn validate(self, value: u8) -> Result<()> {
+        let max = match self {
+            Self::Switch => 1,
+            Self::Slider | Self::Progress => 100,
+            _ => 0,
+        };
+        if value > max {
+            return Err("invalid view value");
+        }
+        Ok(())
+    }
+}
+
+/// 0 = inherited color/font. Radius 255 keeps the host default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Style {
+    pub color: u32,
+    pub accent: u32,
+    pub font: u8,
+    pub radius: u8,
+}
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            color: 0,
+            accent: 0,
+            font: 0,
+            radius: 255,
+        }
+    }
+}
+impl Style {
+    fn validate(self) -> Result<()> {
+        if self.font > 3
+            || [self.color, self.accent]
+                .iter()
+                .any(|&c| c != 0 && c >> 24 != 255)
+        {
+            return Err("invalid view style");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Appearance<'a> {
+    pub kind: Kind,
+    pub style: Style,
+    /// Image only: width, height, then tightly packed little-endian RGB565.
+    pub image: &'a [u8],
+}
+fn image_len(width: u8, height: u8) -> Result<usize> {
+    if !(1..=32).contains(&width) || !(1..=32).contains(&height) {
+        return Err("invalid view image dimensions");
+    }
+    Ok(2 + width as usize * height as usize * 2)
+}
+
 pub struct WidgetSpec<'a> {
-    pub button: bool,
+    pub appearance: Appearance<'a>,
+    pub value: u8,
     pub position: [i32; 2],
     pub size: [i32; 2],
     pub text: &'a str,
@@ -25,6 +111,7 @@ pub struct WidgetSpec<'a> {
 
 pub struct Change<'a> {
     pub index: u8,
+    pub value: Option<u8>,
     pub position: Option<[i32; 2]>,
     pub size: Option<[i32; 2]>,
     pub text: Option<&'a str>,
@@ -34,6 +121,7 @@ pub enum Request<'a> {
     Mount(Vec<WidgetSpec<'a>>),
     Render(Vec<Change<'a>>),
     PollActions,
+    PollValues,
     Unmount,
 }
 
@@ -43,7 +131,30 @@ pub fn encode_mount<'a>(widgets: impl ExactSizeIterator<Item = WidgetSpec<'a>>) 
     }
     let mut bytes = alloc::vec![MOUNT, widgets.len() as u8];
     for widget in widgets {
-        bytes.push(u8::from(widget.button));
+        let Appearance { kind, style, image } = widget.appearance;
+        kind.validate(widget.value)?;
+        style.validate()?;
+        if !kind.has_text() && !widget.text.is_empty() {
+            return Err("unexpected control text");
+        }
+        let styled = style != Style::default();
+        bytes.push(kind as u8 | if styled { STYLED } else { 0 });
+        if styled {
+            bytes.extend_from_slice(&style.color.to_le_bytes());
+            bytes.extend_from_slice(&style.accent.to_le_bytes());
+            bytes.extend_from_slice(&[style.font, style.radius]);
+        }
+        if kind.has_value() {
+            bytes.push(widget.value);
+        }
+        if kind == Kind::Image {
+            if image.len() < 2 || image.len() != image_len(image[0], image[1])? {
+                return Err("invalid view pixels");
+            }
+            bytes.extend_from_slice(image);
+        } else if !image.is_empty() {
+            return Err("unexpected view pixels");
+        }
         encode_pair(&mut bytes, widget.position);
         encode_pair(&mut bytes, widget.size);
         encode_text(&mut bytes, widget.text)?;
@@ -64,6 +175,9 @@ pub fn encode_render<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Resul
         if change.text.is_some() {
             fields |= TEXT;
         }
+        if change.value.is_some() {
+            fields |= VALUE;
+        }
         if fields == 0 {
             continue;
         }
@@ -83,6 +197,9 @@ pub fn encode_render<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Resul
         }
         if let Some(text) = change.text {
             encode_text(&mut bytes, text)?;
+        }
+        if let Some(v) = change.value {
+            bytes.push(v);
         }
     }
     if bytes.len() > REQUEST_BYTES_MAX {
@@ -117,24 +234,57 @@ impl<'a> Request<'a> {
                 let count = reader.count()?;
                 let mut widgets = Vec::with_capacity(count);
                 for _ in 0..count {
-                    let button = match reader.byte()? {
-                        0 => false,
-                        1 => true,
+                    let tag = reader.byte()?;
+                    let kind = match tag & !STYLED {
+                        0 => Kind::Label,
+                        1 => Kind::Button,
+                        2 => Kind::Switch,
+                        3 => Kind::Slider,
+                        4 => Kind::Progress,
+                        5 => Kind::Image,
+                        6 => Kind::Icon,
                         _ => return Err("unknown view widget type"),
                     };
-                    widgets.push(WidgetSpec {
-                        button,
+                    let style = if tag & STYLED != 0 {
+                        let s = Style {
+                            color: u32::from_le_bytes(reader.take(4)?.try_into().unwrap()),
+                            accent: u32::from_le_bytes(reader.take(4)?.try_into().unwrap()),
+                            font: reader.byte()?,
+                            radius: reader.byte()?,
+                        };
+                        s.validate()?;
+                        s
+                    } else {
+                        Style::default()
+                    };
+                    let value = if kind.has_value() { reader.byte()? } else { 0 };
+                    kind.validate(value)?;
+                    let image = if kind == Kind::Image {
+                        let &[w, h, ..] = reader.0 else {
+                            return Err("truncated view image");
+                        };
+                        reader.take(image_len(w, h)?)?
+                    } else {
+                        &[]
+                    };
+                    let spec = WidgetSpec {
+                        appearance: Appearance { kind, style, image },
+                        value,
                         position: reader.pair()?,
                         size: reader.size()?,
                         text: reader.text()?,
-                    });
+                    };
+                    if !kind.has_text() && !spec.text.is_empty() {
+                        return Err("unexpected control text");
+                    }
+                    widgets.push(spec);
                 }
                 Self::Mount(widgets)
             }
             RENDER => {
                 let count = reader.count()?;
                 let mut changes = Vec::with_capacity(count);
-                let mut used = 0u16;
+                let mut used = 0u32;
                 for _ in 0..count {
                     let index = reader.byte()?;
                     if index as usize >= WIDGETS_MAX || used & (1 << index) != 0 {
@@ -142,7 +292,7 @@ impl<'a> Request<'a> {
                     }
                     used |= 1 << index;
                     let fields = reader.byte()?;
-                    if fields == 0 || fields & !(POSITION | SIZE | TEXT) != 0 {
+                    if fields == 0 || fields & !(POSITION | SIZE | TEXT | VALUE) != 0 {
                         return Err("invalid view update fields");
                     }
                     changes.push(Change {
@@ -152,11 +302,13 @@ impl<'a> Request<'a> {
                             .transpose()?,
                         size: (fields & SIZE != 0).then(|| reader.size()).transpose()?,
                         text: (fields & TEXT != 0).then(|| reader.text()).transpose()?,
+                        value: (fields & VALUE != 0).then(|| reader.byte()).transpose()?,
                     });
                 }
                 Self::Render(changes)
             }
             POLL_ACTIONS => Self::PollActions,
+            POLL_VALUES => Self::PollValues,
             UNMOUNT => Self::Unmount,
             _ => return Err("unknown view operation"),
         };

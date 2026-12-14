@@ -20,13 +20,18 @@ fn view_requests_use_the_host_root_and_release_only_owned_objects() {
         {
             let mut adapter = Adapter::new(root);
             let label = || WidgetSpec {
-                button: false,
+                appearance: Default::default(),
+                value: 0,
                 position: [-3, 114],
                 size: [416, 92],
                 text: "启动 1 次",
             };
             let button = |y| WidgetSpec {
-                button: true,
+                appearance: wire::Appearance {
+                    kind: wire::Kind::Button,
+                    ..Default::default()
+                },
+                value: 0,
                 position: [32, y],
                 size: [260, 58],
                 text: "刷新系统状态",
@@ -58,6 +63,7 @@ fn view_requests_use_the_host_root_and_release_only_owned_objects() {
 
             let change = |index, text| Change {
                 index,
+                value: None,
                 position: Some([12, 128]),
                 size: Some([400, 80]),
                 text: Some(text),
@@ -115,6 +121,8 @@ fn view_requests_use_the_host_root_and_release_only_owned_objects() {
                     .is_err()
             );
             let full = wire::encode_mount((0..wire::WIDGETS_MAX).map(|_| label())).unwrap();
+            assert!(adapter.request(&full).is_err());
+            let mut adapter = adapter.with_budget(wire::WIDGETS_MAX);
             adapter.request(&full).unwrap();
             assert!(adapter.request(&[POLL_ACTIONS]).unwrap().is_empty());
             let next_screen = lv::lv_obj_get_child(root.as_ptr(), 1);

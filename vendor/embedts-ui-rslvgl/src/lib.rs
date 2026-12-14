@@ -11,12 +11,15 @@ pub use embedts_device::view_wire as wire;
 use alloc::{boxed::Box, collections::VecDeque, ffi::CString, rc::Rc, vec::Vec};
 use core::{cell::RefCell, ptr::NonNull};
 use rs_lvgl_sys as lv;
-use wire::{Change, Request, WidgetSpec};
+use wire::{Change, Kind, Request, WidgetSpec};
+mod controls;
+use controls::{Fonts, Image};
 
 type Result<T> = core::result::Result<T, &'static str>;
-type EventQueue = Rc<RefCell<VecDeque<u8>>>;
+type EventQueue = Rc<RefCell<VecDeque<[u8; 2]>>>;
 
 struct Click {
+    kind: Kind,
     index: u8,
     queue: EventQueue,
 }
@@ -28,10 +31,21 @@ unsafe extern "C" fn clicked(event: *mut lv::lv_event_t) {
     if queue.len() == wire::EVENTS_MAX {
         queue.pop_front();
     }
-    queue.push_back(click.index);
+    // Only registered on buttons, sliders and switches of the matching kind.
+    let value = unsafe {
+        let obj = lv::lv_event_get_target_obj(event);
+        match click.kind {
+            Kind::Switch => lv::lv_obj_has_state(obj, lv::lv_state_t_LV_STATE_CHECKED) as u8,
+            Kind::Slider => lv::lv_slider_get_value(obj) as u8,
+            _ => 0,
+        }
+    };
+    queue.push_back([click.index, value]);
 }
 
 struct Widget {
+    kind: Kind,
+    _image: Option<Image>,
     object: NonNull<lv::lv_obj_t>,
     label: NonNull<lv::lv_obj_t>,
     #[cfg(feature = "escope")]
@@ -68,6 +82,8 @@ impl Drop for Screen {
 /// A mounted app owns a child container and its descendants. The host owns
 /// the passed-in root and controls display refresh, theme, fonts and input.
 pub struct Adapter {
+    budget: usize,
+    fonts: Fonts,
     root: NonNull<lv::lv_obj_t>,
     screen: Option<Screen>,
     events: EventQueue,
@@ -83,12 +99,28 @@ impl Adapter {
     /// allow the adapter exclusive ownership of the children it creates.
     pub unsafe fn new(root: NonNull<lv::lv_obj_t>) -> Self {
         Self {
+            budget: wire::BASE_WIDGETS,
+            fonts: Default::default(),
             root,
             screen: None,
             events: Rc::new(RefCell::new(VecDeque::new())),
             #[cfg(feature = "escope")]
             revision: 1,
         }
+    }
+
+    /// Enforce a per-screen object budget before creating the LVGL subtree.
+    pub fn with_budget(mut self, widgets: usize) -> Self {
+        self.budget = widgets.min(wire::WIDGETS_MAX);
+        self
+    }
+
+    /// Bind body/title/heading tokens to native fonts. Unbound tokens inherit.
+    /// # Safety
+    /// Each non-null font must stay valid for the lifetime of this adapter.
+    pub unsafe fn with_fonts(mut self, fonts: [*const lv::lv_font_t; 3]) -> Self {
+        self.fonts = fonts;
+        self
     }
 
     /// Execute a binary ABI 4 View request. PollActions returns click indices
@@ -103,11 +135,16 @@ impl Adapter {
                 }
                 self.release();
             }
-            Request::PollActions => {
+            Request::PollActions | Request::PollValues => {
                 if self.screen.is_none() {
                     return Err("no mounted view");
                 }
-                return Ok(self.events.borrow_mut().drain(..).collect());
+                let mut events = self.events.borrow_mut();
+                return Ok(if bytes == [wire::POLL_VALUES] {
+                    events.drain(..).flatten().collect()
+                } else {
+                    events.drain(..).map(|[index, _]| index).collect()
+                });
             }
         }
         Ok(Vec::new())
@@ -116,6 +153,9 @@ impl Adapter {
     fn mount(&mut self, specs: Vec<WidgetSpec<'_>>) -> Result<()> {
         if self.screen.is_some() {
             return Err("a view is already mounted");
+        }
+        if specs.len() > self.budget {
+            return Err("view exceeds host widget budget");
         }
         // Build the tree while hidden. Dropping the local screen rolls back
         // both widgets and callbacks if any allocation or registration fails.
@@ -132,9 +172,13 @@ impl Adapter {
             widgets: Vec::with_capacity(specs.len()),
         };
         for (index, spec) in specs.into_iter().enumerate() {
-            screen
-                .widgets
-                .push(widget(container, index as u8, spec, &self.events)?);
+            screen.widgets.push(widget(
+                container,
+                index as u8,
+                spec,
+                &self.events,
+                &self.fonts,
+            )?);
         }
         unsafe {
             lv::lv_obj_remove_flag(container.as_ptr(), lv::lv_obj_flag_t_LV_OBJ_FLAG_HIDDEN);
@@ -154,6 +198,16 @@ impl Adapter {
                 if usize::from(change.index) >= screen.widgets.len() {
                     return Err("view update requires an owned widget");
                 }
+                let kind = screen.widgets[usize::from(change.index)].kind;
+                if change.text.is_some() && !kind.has_text() {
+                    return Err("control cannot receive text");
+                }
+                if let Some(value) = change.value {
+                    if !kind.has_value() {
+                        return Err("control cannot receive a value");
+                    }
+                    kind.validate(value)?;
+                }
                 change.text.map(native_text).transpose()
             })
             .collect::<Result<Vec<_>>>()?;
@@ -166,6 +220,9 @@ impl Adapter {
                 }
                 if let Some([width, height]) = change.size {
                     lv::lv_obj_set_size(object, width, height);
+                }
+                if let Some(value) = change.value {
+                    controls::value(object, widget.kind, value);
                 }
                 if let Some(text) = text {
                     lv::lv_label_set_text(widget.label.as_ptr(), text.as_ptr());
@@ -209,17 +266,22 @@ fn widget(
     index: u8,
     spec: WidgetSpec<'_>,
     queue: &EventQueue,
+    fonts: &Fonts,
 ) -> Result<Widget> {
     let text = native_text(spec.text)?;
     // SAFETY: parent is retained by an adapter on the LVGL owner thread.
     unsafe {
-        let object = if spec.button {
-            lv::lv_button_create(parent.as_ptr())
-        } else {
-            lv::lv_label_create(parent.as_ptr())
+        let kind = spec.appearance.kind;
+        let object = match kind {
+            Kind::Label | Kind::Icon => lv::lv_label_create(parent.as_ptr()),
+            Kind::Button => lv::lv_button_create(parent.as_ptr()),
+            Kind::Switch => lv::lv_switch_create(parent.as_ptr()),
+            Kind::Slider => lv::lv_slider_create(parent.as_ptr()),
+            Kind::Progress => lv::lv_bar_create(parent.as_ptr()),
+            Kind::Image => lv::lv_image_create(parent.as_ptr()),
         };
         let object = NonNull::new(object).ok_or("could not allocate view widget")?;
-        let label = if spec.button {
+        let label = if kind == Kind::Button {
             let Some(label) = NonNull::new(lv::lv_label_create(object.as_ptr())) else {
                 lv::lv_obj_delete(object.as_ptr());
                 return Err("could not allocate button label");
@@ -233,17 +295,26 @@ fn widget(
         let [width, height] = spec.size;
         lv::lv_obj_set_pos(object.as_ptr(), x, y);
         lv::lv_obj_set_size(object.as_ptr(), width, height);
-        lv::lv_label_set_text(label.as_ptr(), text.as_ptr());
+        if kind.has_text() {
+            lv::lv_label_set_text(label.as_ptr(), text.as_ptr());
+        }
+        controls::style(object.as_ptr(), label.as_ptr(), spec.appearance, fonts);
+        controls::value(object.as_ptr(), kind, spec.value);
+        let image =
+            (kind == Kind::Image).then(|| Image::attach(object.as_ptr(), spec.appearance.image));
 
         let mut widget = Widget {
+            kind,
+            _image: image,
             object,
             label,
             #[cfg(feature = "escope")]
             text,
             click: None,
         };
-        if spec.button {
+        if kind == Kind::Button || kind.interactive() {
             let click = Box::into_raw(Box::new(Click {
+                kind,
                 index,
                 queue: Rc::clone(queue),
             }));
@@ -251,7 +322,11 @@ fn widget(
             let descriptor = lv::lv_obj_add_event_cb(
                 object.as_ptr(),
                 Some(clicked),
-                lv::lv_event_code_t_LV_EVENT_CLICKED,
+                if kind.interactive() {
+                    lv::lv_event_code_t_LV_EVENT_VALUE_CHANGED
+                } else {
+                    lv::lv_event_code_t_LV_EVENT_CLICKED
+                },
                 click.cast(),
             );
             if descriptor.is_null() {

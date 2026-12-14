@@ -25,10 +25,15 @@ impl TreeSource for Adapter {
                 .widgets
                 .get(cursor as usize - 1)
                 .ok_or(Status::InvalidArgument)?;
-            let kind = if widget.label == widget.object {
-                "label"
-            } else {
-                "button"
+            use super::Kind;
+            let kind = match widget.kind {
+                Kind::Label => "label",
+                Kind::Button => "button",
+                Kind::Switch => "switch",
+                Kind::Slider => "slider",
+                Kind::Progress => "progress",
+                Kind::Image => "image",
+                Kind::Icon => "icon",
             };
             (
                 widget.object,
