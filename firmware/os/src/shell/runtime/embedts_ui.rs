@@ -55,7 +55,12 @@ impl Service {
 
     fn request(&mut self, request: &[u8]) -> Result<Vec<u8>, &'static str> {
         if let Some(screen) = &mut self.screen {
-            return screen.adapter.request(request);
+            let reply = screen.adapter.request(request)?;
+            if request == [wire::UNMOUNT] {
+                // Drop the foreground root and restore the shell before ACK.
+                self.release();
+            }
+            return Ok(reply);
         }
         if request.first() != Some(&wire::MOUNT) {
             return Err("no mounted view");

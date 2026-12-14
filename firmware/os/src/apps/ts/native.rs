@@ -201,6 +201,7 @@ impl Session<'_> {
             ));
         }
         let mount = request.first() == Some(&wire::MOUNT);
+        let unmount = request == [wire::UNMOUNT];
         let id = NEXT_UI.fetch_add(1, Ordering::Relaxed);
         publish_lvgl(id, request);
         let result = loop {
@@ -210,7 +211,10 @@ impl Session<'_> {
             }
         };
         let reply = result.map_err(|error| HostError::new(app_host::esp_err::FAIL, error))?;
-        if mount {
+        if unmount {
+            // Only a successful LVGL owner acknowledgement returns the lease.
+            self.board.graphics.borrow_mut().ui = false;
+        } else if mount {
             self.board.graphics.borrow_mut().ui = true;
             log::info!(
                 "app first-frame id={} engine=native-ui us={}",

@@ -102,7 +102,11 @@ fn view_requests_use_the_host_root_and_release_only_owned_objects() {
             }
 
             click(1);
-            adapter.release();
+            assert!(adapter.request(&[wire::UNMOUNT, 0]).is_err());
+            assert_eq!(lv::lv_obj_get_child_count(root.as_ptr()), 2);
+            assert!(adapter.request(&[wire::UNMOUNT]).unwrap().is_empty());
+            assert!(adapter.request(&[wire::UNMOUNT]).is_err());
+            assert!(adapter.request(&[POLL_ACTIONS]).is_err());
             assert_eq!(lv::lv_obj_get_child_count(root.as_ptr()), 1);
             assert_eq!(lv::lv_obj_get_child(root.as_ptr(), 0), sibling);
             assert!(

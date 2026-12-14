@@ -8,6 +8,7 @@ const SERVICES: &[&str] = &[
     "display",
     "display.waveform",
     "view",
+    "view.unmount",
     "storage",
     "app.string_arg",
     "app.rgb_arg",
@@ -104,9 +105,11 @@ mod tests {
     #[test]
     fn checks_versions_scope_and_optional_fallback() {
         let test = |s: &str| validate(&parse(s).unwrap(), "test");
+        assert!(test(r#"{"requires":{"view":1,"view.unmount":1}}"#).is_ok());
         assert!(test(r#"{"requires":{"sensor.motion":1},"optional":{"future":2}}"#).is_ok());
         for bad in [
             r#"{"requires":{"input.wait":2}}"#,
+            r#"{"requires":{"view.unmount":2}}"#,
             r#"{"requires":{"photos.draw":1}}"#,
             r#"{"optional":{"future":1.5}}"#,
             r#"{"requires":{"view":1},"optional":{"view":1}}"#,

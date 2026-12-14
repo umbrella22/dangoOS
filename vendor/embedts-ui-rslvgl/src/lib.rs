@@ -97,6 +97,12 @@ impl Adapter {
         match Request::decode(bytes)? {
             Request::Mount(specs) => self.mount(specs)?,
             Request::Render(changes) => self.render(changes)?,
+            Request::Unmount => {
+                if self.screen.is_none() {
+                    return Err("no mounted view");
+                }
+                self.release();
+            }
             Request::PollActions => {
                 if self.screen.is_none() {
                     return Err("no mounted view");

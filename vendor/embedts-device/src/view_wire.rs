@@ -4,6 +4,8 @@ use alloc::vec::Vec;
 pub const MOUNT: u8 = 1;
 pub const RENDER: u8 = 2;
 pub const POLL_ACTIONS: u8 = 3;
+/// Separate `view.unmount` v1 capability, not implied by the original View service.
+pub const UNMOUNT: u8 = 4;
 pub const WIDGETS_MAX: usize = 16;
 pub const EVENTS_MAX: usize = 256;
 pub const REQUEST_BYTES_MAX: usize = 16 * 1024;
@@ -32,6 +34,7 @@ pub enum Request<'a> {
     Mount(Vec<WidgetSpec<'a>>),
     Render(Vec<Change<'a>>),
     PollActions,
+    Unmount,
 }
 
 pub fn encode_mount<'a>(widgets: impl ExactSizeIterator<Item = WidgetSpec<'a>>) -> Result<Vec<u8>> {
@@ -154,6 +157,7 @@ impl<'a> Request<'a> {
                 Self::Render(changes)
             }
             POLL_ACTIONS => Self::PollActions,
+            UNMOUNT => Self::Unmount,
             _ => return Err("unknown view operation"),
         };
         if !reader.0.is_empty() {
