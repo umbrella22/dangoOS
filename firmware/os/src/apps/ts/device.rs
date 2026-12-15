@@ -70,26 +70,34 @@ pub fn release_management() {
 // the UI borrows blit views without allocating descriptor lists per frame.
 pub(super) static FRAME: Mutex<RefCell<Option<(u32, Publication)>>> =
     Mutex::new(RefCell::new(None));
-static FRAME_TAKEN: Mutex<RefCell<Option<u32>>> = Mutex::new(RefCell::new(None));
-pub(super) static FRAME_DONE: Signal<CriticalSectionRawMutex, u32> = Signal::new();
+pub(crate) struct FrameAck {
+    pub id: u32,
+    #[cfg(feature = "canvas-trace")]
+    pub taken: u64,
+    #[cfg(feature = "canvas-trace")]
+    pub copied: u64,
+}
+pub(super) static FRAME_DONE: Signal<CriticalSectionRawMutex, FrameAck> = Signal::new();
 pub(super) static SCREEN_OPEN: AtomicBool = AtomicBool::new(false);
 /// Leave a partial publication queued if only a full overwrite can proceed.
-pub fn take_frame(full_screen_only: bool) -> Option<Publication> {
+pub fn take_frame(full_screen_only: bool) -> Option<(u32, Publication)> {
     critical_section::with(|cs| {
         let mut pending = FRAME.borrow_ref_mut(cs);
         if full_screen_only && pending.as_ref()?.1.full_screen_pixels().is_none() {
             return None;
         }
-        let (id, frame) = pending.take()?;
-        *FRAME_TAKEN.borrow_ref_mut(cs) = Some(id);
-        Some(frame)
+        pending.take()
     })
 }
-pub fn frame_done() {
-    if let Some(id) = critical_section::with(|cs| FRAME_TAKEN.borrow_ref_mut(cs).take()) {
-        FRAME_DONE.signal(id);
-        WAKE.signal(());
-    }
+pub fn frame_done(id: u32, #[cfg(feature = "canvas-trace")] taken: u64) {
+    FRAME_DONE.signal(FrameAck {
+        id,
+        #[cfg(feature = "canvas-trace")]
+        taken,
+        #[cfg(feature = "canvas-trace")]
+        copied: clock_us(),
+    });
+    WAKE.signal(());
 }
 pub fn screen_open() -> bool {
     SCREEN_OPEN.load(Ordering::Acquire)

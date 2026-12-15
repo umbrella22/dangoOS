@@ -336,12 +336,12 @@ async fn run_plane(
             }
         }
 
-        #[cfg(feature = "display-metrics")]
-        let frame_started = embassy_time::Instant::now();
-        #[cfg(feature = "display-metrics")]
+        #[cfg(any(feature = "display-metrics", feature = "canvas-trace"))]
         let started_us = crate::platform::runtime::time::now_us();
-        #[cfg(feature = "display-metrics")]
+        #[cfg(any(feature = "display-metrics", feature = "canvas-trace"))]
         let _ = panel.take_stats();
+        #[cfg(feature = "canvas-trace")]
+        let mut te_state = "skip";
         // Decide after damage recovery: a small tap can become a full repaint.
         // The opt-in experiment additionally bypasses TE for larger local updates.
         let local = matches!(job.canvas, Frame::Screen(_))
@@ -361,9 +361,13 @@ async fn run_plane(
                 Either::First(_)
             );
             sync.record(edge, embassy_time::Instant::now().as_millis());
+            #[cfg(feature = "canvas-trace")]
+            {
+                te_state = if edge { "edge" } else { "timeout" };
+            }
         }
-        #[cfg(feature = "display-metrics")]
-        let te_us = frame_started.elapsed().as_micros();
+        #[cfg(any(feature = "display-metrics", feature = "canvas-trace"))]
+        let te_us = crate::platform::runtime::time::now_us().saturating_sub(started_us);
         #[cfg(feature = "embedscope")]
         let upload_started = embassy_time::Instant::now();
         let mut completed = true;
@@ -420,7 +424,16 @@ async fn run_plane(
                 }
             }
         }
+        #[cfg(any(feature = "display-metrics", feature = "canvas-trace"))]
+        let stats = panel.take_stats();
         if let Frame::Screen(screen) = &job.canvas {
+            #[cfg(feature = "canvas-trace")]
+            if let Some(id) = screen.canvas_id {
+                // Software boundary after all windows, before capture/brightness.
+                info!("display.scan id={} start={} te={} sync={} end={} ok={} bytes={} spi={} retry={} fifo={}",
+                    id, started_us, te_us, te_state, crate::platform::runtime::time::now_us(),
+                    completed as u8, stats.bytes, stats.transfer_us, stats.retries, stats.fifo_errors);
+            }
             if let Some(stamp) = screen.eeg {
                 crate::services::eeg::device::painted(
                     stamp,
@@ -526,7 +539,6 @@ async fn run_plane(
         }
         #[cfg(feature = "display-metrics")]
         {
-            let stats = panel.take_stats();
             frame_id = frame_id.wrapping_add(1);
             let (kind, offset, input) = match &job.canvas {
                 Frame::Pool(_) => ("home", 0, None),
@@ -599,7 +611,7 @@ async fn upload(
     };
     let mut result = panel.write_pixels_async(dst, area, source).await;
     if result.is_err() {
-        #[cfg(feature = "display-metrics")]
+        #[cfg(any(feature = "display-metrics", feature = "canvas-trace"))]
         panel.record_retry();
         result = panel.write_pixels_async(dst, area, source).await;
     }

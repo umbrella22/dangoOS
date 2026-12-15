@@ -142,6 +142,8 @@ pub fn set_pointer(x: i32, y: i32, pressed: bool) {
 
 /// Read access to one shadow slot for the lifetime of a plane job.
 pub struct ScreenLease {
+    #[cfg(all(feature = "canvas-trace", target_os = "none"))]
+    pub(crate) canvas_id: Option<u32>,
     #[cfg(target_os = "none")]
     pub(crate) eeg: Option<crate::services::eeg::Stamp>,
     base: *const u8,
@@ -159,6 +161,8 @@ unsafe impl Send for ScreenLease {}
 impl ScreenLease {
     fn new(base: *const u8, busy: &'static AtomicBool) -> Self {
         Self {
+            #[cfg(all(feature = "canvas-trace", target_os = "none"))]
+            canvas_id: None,
             #[cfg(target_os = "none")]
             eeg: None,
             base,

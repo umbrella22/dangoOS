@@ -78,5 +78,52 @@ class DisplayProbeTests(unittest.TestCase):
         self.assertEqual(len(result["incomplete_lines"]),1)
 
 
+class CanvasProbeTests(unittest.TestCase):
+    @staticmethod
+    def ack(i, t):
+        return f'display.ack id={i} q={t} take={t+6} copy={t+7} end={t+10}'
+
+    @staticmethod
+    def scan(i, t, ok=1):
+        return (f'display.scan id={i} start={t+8} te=5 sync=edge end={t+24} '
+                f'ok={ok} bytes=100 spi=8 retry=1 fifo=1')
+
+    def test_two_clocks_join_by_id_through_wrap_and_keep_failed_elapsed(self):
+        last = 2**32-1
+        report = probe.canvas_report([
+            self.ack(last, 0), self.scan(last, 0), self.scan(0, 20), self.ack(0, 20),
+            self.ack(1, 40), self.scan(1, 40, 0), self.ack(2, 40050), self.scan(2, 40050),
+        ])
+        self.assertEqual(report['unpaired'], [])
+        self.assertEqual(report['ack_gaps'], 0)
+        self.assertEqual(report['failures'], 1)
+        self.assertEqual((report['retries'], report['fifo_errors']), (4, 4))
+        self.assertEqual(report['slow_acks'][0]['previous_scan']['id'], 1)
+        stats = report['stages']
+        self.assertEqual(stats['completion_interval_us']['n'], 2)
+        self.assertEqual(stats['completion_interval_us']['max'], 40030)
+        for key, value in dict(queue_us=6, copy_us=1, resume_us=3, plane_queue_us=1,
+                               te_us=5, upload_us=11, spi_us=8, after_upload_us=2).items():
+            self.assertEqual(stats[key]['p50'], value)
+
+    def test_unpaired_gaps_and_bad_records_are_not_counted_as_zero(self):
+        report = probe.canvas_report([
+            self.ack(0, 0), self.scan(0, 0), self.ack(2, 40), self.scan(3, 60),
+            self.ack(4, 80).replace('take=86', 'take=7'), 'display.scan id=4 start=90',
+        ])
+        self.assertEqual(report['unpaired'], [2, 3])
+        self.assertEqual(report['invalid_lines'], [5, 6])
+        self.assertEqual(report['ack_gaps'], 1)
+        self.assertEqual(report['stages']['completion_interval_us'], {'n': 0})
+        self.assertEqual(report['stages']['ack_interval_us'], {'n': 0})
+        self.assertIsNone(probe.canvas_report(['display.cost id=4']))
+
+    def test_rejects_mixed_runs_and_reversed_clocks(self):
+        for lines in ([self.ack(1, 0)] * 2, [self.ack(2, 0), self.ack(3, 2)],
+                      [self.ack(1, 30), self.scan(1, 0)], [self.scan(1, 0), self.scan(2, 2)]):
+            with self.assertRaises(ValueError):
+                probe.canvas_report(lines)
+
+
 if __name__ == "__main__":
     unittest.main()

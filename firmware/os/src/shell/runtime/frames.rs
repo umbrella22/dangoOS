@@ -116,8 +116,10 @@ impl Frames {
             } else {
                 None
             };
-            let frame = if let Some(blits) = blits {
-                #[cfg(feature = "display-metrics")]
+            #[cfg(feature = "canvas-trace")]
+            let canvas_id = blits.as_ref().map(|(id, _)| *id);
+            let frame = if let Some((id, blits)) = blits {
+                #[cfg(any(feature = "display-metrics", feature = "canvas-trace"))]
                 let copy_started = now_us();
                 let frame = blits
                     .full_screen_pixels()
@@ -138,12 +140,22 @@ impl Frames {
                 }
                 // Return the framebuffer borrow before waking its writer.
                 drop(blits);
-                foreground::frame_done();
+                foreground::frame_done(
+                    id,
+                    #[cfg(feature = "canvas-trace")]
+                    copy_started,
+                );
                 frame
             } else {
                 None
             };
             if let Some((screen, damage)) = frame.or_else(|| port.take_frame()) {
+                #[cfg(feature = "canvas-trace")]
+                let screen = {
+                    let mut screen = screen;
+                    screen.canvas_id = canvas_id;
+                    screen
+                };
                 plane.submit(PlaneJob {
                     shutdown_low_battery: false,
                     shutdown_sleep: false,

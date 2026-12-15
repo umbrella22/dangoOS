@@ -69,11 +69,25 @@ impl<'a> Board<'a> {
         let frame = self.graphics.borrow_mut().present_frame()?;
         let changed = frame.is_some();
         if let Some(frame) = frame {
-            #[cfg(feature = "display-metrics")]
+            #[cfg(any(feature = "display-metrics", feature = "canvas-trace"))]
             let queued = clock_us();
             let id = NEXT_FRAME.fetch_add(1, Ordering::Relaxed);
             publish_frame(id, frame);
-            while FRAME_DONE.wait().await != id {}
+            loop {
+                let ack = FRAME_DONE.wait().await;
+                if ack.id == id {
+                    #[cfg(feature = "canvas-trace")]
+                    log::info!(
+                        "display.ack id={} q={} take={} copy={} end={}",
+                        id,
+                        queued,
+                        ack.taken,
+                        ack.copied,
+                        clock_us()
+                    );
+                    break;
+                }
+            }
             #[cfg(feature = "display-metrics")]
             {
                 let end = clock_us();

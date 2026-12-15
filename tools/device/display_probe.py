@@ -93,6 +93,102 @@ def distribution(values):
     return {"n":len(values), "min":values[0], "p50":percentile(.5), "p95":percentile(.95), "max":values[-1]}
 
 
+def canvas_report(lines):
+    """Join one continuous native run by publication id, never by log order."""
+    acks, scans = {}, {}
+    required = {"ack": "id q take copy end", "scan": "id start te sync end ok bytes spi retry fifo"}
+    invalid = []
+    for number, line in enumerate(lines, 1):
+        match = re.search(r"display\.(ack|scan) (.*)", line)
+        if not match:
+            continue
+        kind, body = match.groups()
+        fields = dict(re.findall(r"(\w+)=([^\s]+)", body))
+        try:
+            row = {k: fields[k] if k == 'sync' else int(fields[k]) for k in required[kind].split()}
+        except (KeyError, ValueError):
+            invalid.append(number)
+            continue
+        ident = row['id']
+        target = acks if kind == 'ack' else scans
+        if ident in target:
+            raise ValueError(f'duplicate canvas {kind} id={ident}; analyze one run at a time')
+        valid = (0 <= ident < 2**32 and all(v >= 0 for k, v in row.items() if k != 'sync'))
+        if kind == 'ack':
+            valid &= row['q'] <= row['take'] <= row['copy'] <= row['end']
+        else:
+            valid &= (row['start'] + row['te'] <= row['end'] and row['ok'] in (0, 1)
+                      and row['sync'] in ('edge', 'timeout', 'skip'))
+        if not valid:
+            invalid.append(number)
+            continue
+        target[ident] = row
+    if not (acks or scans or invalid):
+        return None
+
+    # ACK and upload run on different cores. Both must follow the copy, but
+    # neither ACK-before-start nor ACK-before-end is a required ordering.
+    for ident in acks.keys() & scans.keys():
+        if acks[ident]['copy'] > scans[ident]['start']:
+            raise ValueError(f'upload precedes copy id={ident}')
+    samples = {k: [] for k in ('app_gap_us', 'queue_us', 'copy_us', 'resume_us',
+                               'ack_interval_us', 'after_upload_us', 'plane_queue_us',
+                               'te_us', 'upload_us', 'spi_us', 'bytes', 'completion_interval_us')}
+    slow = []
+    gaps = 0
+    previous = None
+    for ident, ack in acks.items():
+        samples['queue_us'].append(ack['take'] - ack['q'])
+        samples['copy_us'].append(ack['copy'] - ack['take'])
+        samples['resume_us'].append(ack['end'] - ack['copy'])
+        if previous is not None:
+            if ident != (previous['id'] + 1) % 2**32:
+                gaps += 1
+            else:
+                if ack['q'] < previous['end']:
+                    raise ValueError(f'non-monotonic publications id={ident}')
+                dt = ack['end'] - previous['end']
+                samples['ack_interval_us'].append(dt)
+                samples['app_gap_us'].append(ack['q'] - previous['end'])
+                prior = scans.get(previous['id'])
+                if prior and prior['ok'] and ack['q'] <= prior['end'] <= ack['take']:
+                    # Includes any bookkeeping before the lease is actually released.
+                    samples['after_upload_us'].append(ack['take'] - prior['end'])
+                if dt > 40000:
+                    slow.append({'id': ident, 'interval_us': dt, 'ack': ack, 'previous_scan': prior})
+        previous = ack
+
+    last_success = previous = None
+    for ident, scan in scans.items():
+        if previous is not None:
+            if scan['start'] < previous['end']:
+                raise ValueError(f'overlapping plane jobs id={ident}')
+            if ident != (previous['id'] + 1) % 2**32:
+                last_success = None
+        previous = scan
+        if not scan['ok']:
+            continue
+        if last_success is not None:
+            samples['completion_interval_us'].append(scan['end'] - last_success)
+        last_success = scan['end']
+        if ident in acks:
+            samples['plane_queue_us'].append(scan['start'] - acks[ident]['copy'])
+        samples['te_us'].append(scan['te'])
+        samples['upload_us'].append(scan['end'] - scan['start'] - scan['te'])
+        samples['spi_us'].append(scan['spi'])
+        samples['bytes'].append(scan['bytes'])
+    return {
+        'acks': len(acks), 'scans': len(scans), 'ack_gaps': gaps,
+        'unpaired': sorted(acks.keys() ^ scans.keys()), 'invalid_lines': invalid,
+        'failures': sum(not s['ok'] for s in scans.values()),
+        'retries': sum(s['retry'] for s in scans.values()),
+        'fifo_errors': sum(s['fifo'] for s in scans.values()),
+        'sync': {mode: sum(s['sync'] == mode for s in scans.values())
+                 for mode in ('edge', 'timeout', 'skip')},
+        'slow_acks': slow, 'stages': {k: distribution(v) for k, v in samples.items()},
+    }
+
+
 def analyze(path, output):
     frames, costs, inputs, busy, renders = {}, {}, {}, [], []
     incomplete = []
@@ -121,6 +217,9 @@ def analyze(path, output):
         elif kind == "render": renders.append(fields)
         else: {"frame":frames,"cost":costs,"input":inputs}[kind][fields["id"]] = fields
     result = {"log":str(path), "pixel_timestamp":"software DMA submission proxy", "incomplete_lines":incomplete, "unpaired_frames":sorted(set(frames)^set(costs)), "scenarios":{}}
+    canvas = canvas_report(lines)
+    if canvas is not None:
+        result['canvas'] = canvas
     for kind in ("home","screen","slide"):
         data = [frame for frame in frames.values() if frame["kind"] == kind]
         if not data: continue
@@ -160,7 +259,10 @@ def analyze(path, output):
             report[key] = sum(frame[field] for frame in data) if all(field in f for f in data) else None
         result["scenarios"][kind] = report
     output.write_text(json.dumps(result,indent=2)+"\n")
-    print(json.dumps({"output":str(output),"frames":len(frames),"unpaired":len(result["unpaired_frames"]),"incomplete":len(incomplete)},indent=2))
+    summary = {"output":str(output),"frames":len(frames),"unpaired":len(result["unpaired_frames"]),"incomplete":len(incomplete)}
+    if canvas is not None:
+        summary['canvas'] = {key: canvas[key] for key in ('acks', 'scans', 'failures', 'unpaired', 'invalid_lines')}
+    print(json.dumps(summary, indent=2))
 
 
 def main():
