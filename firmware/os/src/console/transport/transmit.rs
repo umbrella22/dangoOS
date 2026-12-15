@@ -1,5 +1,6 @@
 //! CDC connection handling and bounded-record transmission.
 use super::logging::LOG_CHANNEL;
+use crate::console::record::Record;
 
 use super::{Driver, CONNECTED, REBOOT_ACK_SENT};
 use core::sync::atomic::Ordering;
@@ -37,10 +38,15 @@ pub async fn pump<'a>(class: &mut Sender<'a, Driver<'a>>) {
                 Either::First(record) => record,
                 Either::Second(()) => continue,
             };
-            let result = class
-                .write_packet(&record.bytes[..record.len as usize])
-                .await;
-            if result.is_ok() && record.reboot_fence {
+            // Finish this logical line before dequeuing another producer.
+            let mut result = Ok(());
+            for packet in record.packets() {
+                result = class.write_packet(packet).await;
+                if result.is_err() {
+                    break;
+                }
+            }
+            if result.is_ok() && matches!(record, Record::Reboot(_)) {
                 REBOOT_ACK_SENT.store(true, Ordering::Release);
             }
             match result {
