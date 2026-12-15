@@ -32,6 +32,8 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 use super::damage::Damage;
 use board_s31::pixels::{PixelFormat, PixelSource};
 use critical_section::Mutex;
+#[cfg(any(test, target_os = "none"))]
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use rs_lvgl::sys;
 
 use crate::platform::runtime::memory::PixelMemory;
@@ -55,6 +57,9 @@ const DRAW_ROWS: usize = 48;
 static SHADOW: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 /// One busy flag per shadow slot. Only the UI task takes leases.
 static SHADOW_BUSY: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+/// Single UI waiter. A notification is a hint, not ownership of a slot.
+#[cfg(any(test, target_os = "none"))]
+static SHADOW_RELEASED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Set while a [`SnapshotLease`] exists.
 static SNAPSHOT_BUSY: AtomicBool = AtomicBool::new(false);
 /// Panel area flushed since the last [`DisplayPort::take_frame`].
@@ -196,6 +201,8 @@ impl Drop for ScreenLease {
             crate::platform::runtime::time::now_us()
         );
         self.busy.store(false, Ordering::Release);
+        #[cfg(any(test, target_os = "none"))]
+        SHADOW_RELEASED.signal(());
     }
 }
 
@@ -317,6 +324,15 @@ impl DisplayPort {
     /// True while either shadow slot is queued or in use by the plane.
     pub fn is_busy(&self) -> bool {
         SHADOW_BUSY.iter().any(|busy| busy.load(Ordering::Acquire))
+    }
+
+    /// Only the UI task can acquire a lease. Signal retains a release between
+    /// the check and wait; rechecking handles stale or coalesced notifications.
+    #[cfg(any(test, target_os = "none"))]
+    pub(crate) async fn wait_for_idle(&self) {
+        while self.is_busy() {
+            SHADOW_RELEASED.wait().await;
+        }
     }
 
     fn shadow_ptr(&self) -> *mut u8 {
@@ -984,6 +1000,43 @@ mod tests {
             }
             assert!(panel.matches(lease.pixels()));
             assert_eq!(lease.pixels().rgb888_at(240, 240), actual);
+        });
+    }
+
+    #[test]
+    fn partial_wait_rechecks_both_leases_after_stale_wake_and_cancellation() {
+        use core::future::Future;
+        use core::task::{Context, Waker};
+        use std::sync::{atomic::AtomicUsize, Arc};
+        struct Counter(AtomicUsize);
+        impl std::task::Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        native(|port| {
+            let pixels = vec![0; WIDTH * HEIGHT * 2];
+            drop(port.write_full_frame(&pixels)); // stale release
+            let (first, _) = port.write_full_frame(&pixels);
+            let (second, _) = port.write_full_frame(&pixels);
+            let wakes = Arc::new(Counter(AtomicUsize::new(0)));
+            let waker = Waker::from(wakes.clone());
+            let mut cx = Context::from_waker(&waker);
+            {
+                let mut cancelled = core::pin::pin!(port.wait_for_idle());
+                assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+            }
+            let mut wait = core::pin::pin!(port.wait_for_idle());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            drop(first);
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            drop(second);
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+            assert!(wait.as_mut().poll(&mut cx).is_ready());
+            assert!(core::pin::pin!(port.wait_for_idle())
+                .poll(&mut cx)
+                .is_ready());
         });
     }
 

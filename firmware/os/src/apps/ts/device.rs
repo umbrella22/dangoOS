@@ -89,6 +89,16 @@ pub fn take_frame(full_screen_only: bool) -> Option<(u32, Publication)> {
         pending.take()
     })
 }
+/// A full overwrite can pipeline through the other slot. Only a queued
+/// partial update needs to wait for *both* leases to be returned.
+pub fn partial_frame_pending() -> bool {
+    critical_section::with(|cs| {
+        FRAME
+            .borrow_ref(cs)
+            .as_ref()
+            .is_some_and(|(_, frame)| frame.full_screen_pixels().is_none())
+    })
+}
 pub fn frame_done(id: u32, #[cfg(feature = "canvas-trace")] taken: u64) {
     FRAME_DONE.signal(FrameAck {
         id,

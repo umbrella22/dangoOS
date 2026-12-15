@@ -1,6 +1,6 @@
 //! The single LVGL-owning task.
 //!
-//! Everything that touches LVGL runs here, once every 5 ms ([`UI_PERIOD`]):
+//! Everything that touches LVGL runs here, normally every 5 ms ([`UI_PERIOD`]):
 //!
 //! 1. drain `SENSOR_EVENTS` into the [`Runtime`];
 //! 2. drain the bounded touch channel into the runtime's personality engine;
@@ -238,9 +238,8 @@ pub async fn ui_task(mut plane: PlaneUi) {
             continue;
         }
 
-        // Wall-clock animation step. The loop period is a floor, not a fixed
-        // timestep: a long render must slow the engine down by the same amount
-        // instead of replaying it faster.
+        // Wall-clock animation step. Neither a long render nor an early lease
+        // wake is a fixed timestep.
 
         let now = Instant::now();
         let elapsed_ms = now
@@ -764,6 +763,19 @@ pub async fn ui_task(mut plane: PlaneUi) {
         // moves, and eight requests cap work even when more work is queued.
         // Input, behavior, ticking and rendering stay in the normal loop.
         let deadline = Instant::now() + UI_PERIOD;
+
+        // A partial Canvas frame was left queued while the plane owned the
+        // shadow. End the idle interval early on release; let the normal loop
+        // recheck input, shutdown, navigation and the publication before drawing.
+        // Never wait past the normal deadline, even if DMA stalls.
+        if frames.slide == Slide::Idle
+            && is_external_page(app.page())
+            && foreground::screen_open()
+            && foreground::partial_frame_pending()
+        {
+            select(Timer::at(deadline), port.wait_for_idle()).await;
+            continue;
+        }
 
         let mut window = crate::apps::native_ui::RpcWindow::until(deadline.as_micros());
         let mut return_to_main = false;
