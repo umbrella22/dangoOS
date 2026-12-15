@@ -16,6 +16,7 @@
 | `device/recovery.py` | RCR1 只读导出、显式主应用安装和软件 ROM 入口 |
 | `device/agent.py` | 电脑 Responses 后端、设备工具和生成技能闭环 |
 | `device/session.py` | 有时限的控制台会话和日志采集 |
+| [device/display_probe.py](device/canvas-trace.md) | 显示分析，按原生 Canvas 帧号对照应用 ACK 和窗口上传 |
 | `device/flash.sh` | 构建主应用并通过 Recovery USB 安装 |
 | `device/layout.py` | 完整 NOR 备份、单主应用布局配置与恢复 |
 | `device/main_image.py` | 供设备工具共用的 S31ONE03 主镜像校验器 |
