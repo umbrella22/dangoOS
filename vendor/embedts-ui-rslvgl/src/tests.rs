@@ -20,6 +20,7 @@ fn view_requests_use_the_host_root_and_release_only_owned_objects() {
         {
             let mut adapter = Adapter::new(root);
             let label = || WidgetSpec {
+                canvas: None,
                 appearance: Default::default(),
                 value: 0,
                 position: [-3, 114],
@@ -27,6 +28,7 @@ fn view_requests_use_the_host_root_and_release_only_owned_objects() {
                 text: "启动 1 次",
             };
             let button = |y| WidgetSpec {
+                canvas: None,
                 appearance: wire::Appearance {
                     kind: wire::Kind::Button,
                     ..Default::default()
@@ -62,6 +64,7 @@ fn view_requests_use_the_host_root_and_release_only_owned_objects() {
             assert!(adapter.request(&[POLL_ACTIONS]).unwrap().is_empty());
 
             let change = |index, text| Change {
+                canvas: None,
                 index,
                 value: None,
                 position: Some([12, 128]),

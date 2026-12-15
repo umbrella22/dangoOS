@@ -12,6 +12,7 @@ use alloc::{boxed::Box, collections::VecDeque, ffi::CString, rc::Rc, vec::Vec};
 use core::{cell::RefCell, ptr::NonNull};
 use rs_lvgl_sys as lv;
 use wire::{Change, Kind, Request, WidgetSpec};
+mod canvas;
 mod controls;
 use controls::{Fonts, Image};
 
@@ -46,6 +47,7 @@ unsafe extern "C" fn clicked(event: *mut lv::lv_event_t) {
 struct Widget {
     kind: Kind,
     _image: Option<Image>,
+    canvas: Option<Rc<canvas::Layer>>,
     object: NonNull<lv::lv_obj_t>,
     label: NonNull<lv::lv_obj_t>,
     #[cfg(feature = "escope")]
@@ -199,6 +201,11 @@ impl Adapter {
                     return Err("view update requires an owned widget");
                 }
                 let kind = screen.widgets[usize::from(change.index)].kind;
+                if kind == Kind::Canvas {
+                    wire::Canvas::bounds(change.position, change.size)?;
+                } else if change.canvas.is_some() {
+                    return Err("only canvas accepts a display list");
+                }
                 if change.text.is_some() && !kind.has_text() {
                     return Err("control cannot receive text");
                 }
@@ -223,6 +230,9 @@ impl Adapter {
                 }
                 if let Some(value) = change.value {
                     controls::value(object, widget.kind, value);
+                }
+                if let (Some(layer), Some(list)) = (&widget.canvas, change.canvas) {
+                    layer.replace(object, list);
                 }
                 if let Some(text) = text {
                     lv::lv_label_set_text(widget.label.as_ptr(), text.as_ptr());
@@ -279,6 +289,7 @@ fn widget(
             Kind::Slider => lv::lv_slider_create(parent.as_ptr()),
             Kind::Progress => lv::lv_bar_create(parent.as_ptr()),
             Kind::Image => lv::lv_image_create(parent.as_ptr()),
+            Kind::Canvas => lv::lv_obj_create(parent.as_ptr()),
         };
         let object = NonNull::new(object).ok_or("could not allocate view widget")?;
         let label = if kind == Kind::Button {
@@ -291,6 +302,9 @@ fn widget(
         } else {
             object
         };
+        if kind == Kind::Canvas {
+            lv::lv_obj_remove_style_all(object.as_ptr());
+        }
         let [x, y] = spec.position;
         let [width, height] = spec.size;
         lv::lv_obj_set_pos(object.as_ptr(), x, y);
@@ -306,12 +320,16 @@ fn widget(
         let mut widget = Widget {
             kind,
             _image: image,
+            canvas: None,
             object,
             label,
             #[cfg(feature = "escope")]
             text,
             click: None,
         };
+        if let Some(list) = spec.canvas {
+            widget.canvas = Some(canvas::Layer::attach(object.as_ptr(), list)?);
+        }
         if kind == Kind::Button || kind.interactive() {
             let click = Box::into_raw(Box::new(Click {
                 kind,

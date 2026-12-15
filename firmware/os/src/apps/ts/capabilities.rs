@@ -10,6 +10,7 @@ const SERVICES: &[&str] = &[
     "view",
     "view.unmount",
     "view.controls",
+    "view.canvas",
     "view.widgets32",
     "storage",
     "app.string_arg",
@@ -108,13 +109,14 @@ mod tests {
     fn checks_versions_scope_and_optional_fallback() {
         let test = |s: &str| validate(&parse(s).unwrap(), "test");
         assert!(test(
-            r#"{"requires":{"view":1,"view.unmount":1,"view.controls":1,"view.widgets32":1}}"#
+            r#"{"requires":{"view":1,"view.unmount":1,"view.controls":1,"view.canvas":1,"view.widgets32":1}}"#
         )
         .is_ok());
         assert!(test(r#"{"requires":{"sensor.motion":1},"optional":{"future":2}}"#).is_ok());
         for bad in [
             r#"{"requires":{"input.wait":2}}"#,
             r#"{"requires":{"view.unmount":2}}"#,
+            r#"{"requires":{"view.canvas":2}}"#,
             r#"{"requires":{"photos.draw":1}}"#,
             r#"{"optional":{"future":1.5}}"#,
             r#"{"requires":{"view":1},"optional":{"view":1}}"#,

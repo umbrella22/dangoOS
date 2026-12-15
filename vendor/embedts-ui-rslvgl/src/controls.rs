@@ -73,8 +73,11 @@ pub(super) struct Image {
 impl Image {
     pub(super) unsafe fn attach(obj: *mut lv::lv_obj_t, data: &[u8]) -> Self {
         let pixels: Vec<_> = data[2..]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect();
         let mut d = Box::new(lv::lv_image_dsc_t::default());
         d.header.set_magic(lv::LV_IMAGE_HEADER_MAGIC);

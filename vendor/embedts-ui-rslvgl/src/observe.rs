@@ -33,6 +33,7 @@ impl TreeSource for Adapter {
                 Kind::Slider => "slider",
                 Kind::Progress => "progress",
                 Kind::Image => "image",
+                Kind::Canvas => "canvas",
                 Kind::Icon => "icon",
             };
             (

@@ -1,5 +1,5 @@
 //! Little-endian ABI 4 payloads for the foreground View service.
-use alloc::vec::Vec;
+use alloc::{rc::Rc, vec::Vec};
 
 pub const MOUNT: u8 = 1;
 pub const RENDER: u8 = 2;
@@ -17,6 +17,7 @@ const POSITION: u8 = 1;
 const SIZE: u8 = 2;
 const TEXT: u8 = 4;
 const VALUE: u8 = 8;
+const CANVAS: u8 = 16;
 const STYLED: u8 = 0x80;
 
 type Result<T> = core::result::Result<T, &'static str>;
@@ -32,6 +33,7 @@ pub enum Kind {
     Progress,
     Image,
     Icon,
+    Canvas,
 }
 impl Kind {
     pub fn interactive(self) -> bool {
@@ -101,8 +103,50 @@ fn image_len(width: u8, height: u8) -> Result<usize> {
     Ok(2 + width as usize * height as usize * 2)
 }
 
+/// `view.canvas` v1. One opaque, input-transparent display list. Local
+/// coordinates are signed; zero extents are invisible. No pointer crosses ABI.
+pub const RECTS_MAX: usize = 32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i16,
+    pub y: i16,
+    pub width: u16,
+    pub height: u16,
+    pub rgb565: u16,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Canvas {
+    pub clear: u16,
+    pub rects: Vec<Rect>,
+}
+impl Canvas {
+    fn encode(&self, bytes: &mut Vec<u8>) -> Result<()> {
+        if self.rects.len() > RECTS_MAX {
+            return Err("too many embedded canvas rectangles");
+        }
+        bytes.push(self.rects.len() as u8);
+        bytes.extend_from_slice(&self.clear.to_le_bytes());
+        for r in &self.rects {
+            for word in [r.x as u16, r.y as u16, r.width, r.height, r.rgb565] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+    // Do not pass LVGL's special coordinate/size encodings to the host.
+    pub fn bounds(position: Option<[i32; 2]>, size: Option<[i32; 2]>) -> Result<()> {
+        if position.is_some_and(|p| p.iter().any(|&n| i16::try_from(n).is_err()))
+            || size.is_some_and(|s| s.iter().any(|n| !(1..=4096).contains(n)))
+        {
+            return Err("invalid embedded canvas bounds");
+        }
+        Ok(())
+    }
+}
+
 pub struct WidgetSpec<'a> {
     pub appearance: Appearance<'a>,
+    pub canvas: Option<Rc<Canvas>>,
     pub value: u8,
     pub position: [i32; 2],
     pub size: [i32; 2],
@@ -111,6 +155,7 @@ pub struct WidgetSpec<'a> {
 
 pub struct Change<'a> {
     pub index: u8,
+    pub canvas: Option<Rc<Canvas>>,
     pub value: Option<u8>,
     pub position: Option<[i32; 2]>,
     pub size: Option<[i32; 2]>,
@@ -155,6 +200,13 @@ pub fn encode_mount<'a>(widgets: impl ExactSizeIterator<Item = WidgetSpec<'a>>) 
         } else if !image.is_empty() {
             return Err("unexpected view pixels");
         }
+        if (kind == Kind::Canvas) != widget.canvas.is_some() {
+            return Err("expected display list only for canvas");
+        }
+        if let Some(canvas) = widget.canvas {
+            Canvas::bounds(Some(widget.position), Some(widget.size))?;
+            canvas.encode(&mut bytes)?;
+        }
         encode_pair(&mut bytes, widget.position);
         encode_pair(&mut bytes, widget.size);
         encode_text(&mut bytes, widget.text)?;
@@ -178,6 +230,9 @@ pub fn encode_render<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Resul
         if change.value.is_some() {
             fields |= VALUE;
         }
+        if change.canvas.is_some() {
+            fields |= CANVAS;
+        }
         if fields == 0 {
             continue;
         }
@@ -200,6 +255,9 @@ pub fn encode_render<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Resul
         }
         if let Some(v) = change.value {
             bytes.push(v);
+        }
+        if let Some(canvas) = change.canvas {
+            canvas.encode(&mut bytes)?;
         }
     }
     if bytes.len() > REQUEST_BYTES_MAX {
@@ -243,6 +301,7 @@ impl<'a> Request<'a> {
                         4 => Kind::Progress,
                         5 => Kind::Image,
                         6 => Kind::Icon,
+                        7 => Kind::Canvas,
                         _ => return Err("unknown view widget type"),
                     };
                     let style = if tag & STYLED != 0 {
@@ -269,11 +328,17 @@ impl<'a> Request<'a> {
                     };
                     let spec = WidgetSpec {
                         appearance: Appearance { kind, style, image },
+                        canvas: (kind == Kind::Canvas)
+                            .then(|| reader.canvas())
+                            .transpose()?,
                         value,
                         position: reader.pair()?,
                         size: reader.size()?,
                         text: reader.text()?,
                     };
+                    if kind == Kind::Canvas {
+                        Canvas::bounds(Some(spec.position), Some(spec.size))?;
+                    }
                     if !kind.has_text() && !spec.text.is_empty() {
                         return Err("unexpected control text");
                     }
@@ -292,7 +357,7 @@ impl<'a> Request<'a> {
                     }
                     used |= 1 << index;
                     let fields = reader.byte()?;
-                    if fields == 0 || fields & !(POSITION | SIZE | TEXT | VALUE) != 0 {
+                    if fields == 0 || fields & !(POSITION | SIZE | TEXT | VALUE | CANVAS) != 0 {
                         return Err("invalid view update fields");
                     }
                     changes.push(Change {
@@ -303,6 +368,9 @@ impl<'a> Request<'a> {
                         size: (fields & SIZE != 0).then(|| reader.size()).transpose()?,
                         text: (fields & TEXT != 0).then(|| reader.text()).transpose()?,
                         value: (fields & VALUE != 0).then(|| reader.byte()).transpose()?,
+                        canvas: (fields & CANVAS != 0)
+                            .then(|| reader.canvas())
+                            .transpose()?,
                     });
                 }
                 Self::Render(changes)
@@ -333,6 +401,27 @@ impl<'a> Reader<'a> {
 
     fn byte(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
+    }
+
+    fn canvas(&mut self) -> Result<Rc<Canvas>> {
+        let count = usize::from(self.byte()?);
+        if count > RECTS_MAX {
+            return Err("too many embedded canvas rectangles");
+        }
+        let mut word =
+            || -> Result<u16> { Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap())) };
+        let clear = word()?;
+        let mut rects = Vec::with_capacity(count);
+        for _ in 0..count {
+            rects.push(Rect {
+                x: word()? as i16,
+                y: word()? as i16,
+                width: word()?,
+                height: word()?,
+                rgb565: word()?,
+            });
+        }
+        Ok(Rc::new(Canvas { clear, rects }))
     }
 
     fn count(&mut self) -> Result<usize> {
