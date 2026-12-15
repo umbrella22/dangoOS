@@ -27,6 +27,31 @@
 //! lost silently.
 
 use super::TICK_MS;
+
+#[cfg(feature = "display-metrics")]
+pub(crate) mod metrics {
+    use super::{AtomicU32, Ordering::Relaxed};
+    static COUNTERS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+    pub(super) fn record(drain: bool, count: usize, error: bool, gap: u64, depth: usize) {
+        for (counter, n) in COUNTERS
+            .iter()
+            .zip([1, drain as u32, count as u32, error as u32])
+        {
+            counter.fetch_add(n, Relaxed);
+        }
+        COUNTERS[4].fetch_max(gap.min(u32::MAX as u64) as u32, Relaxed);
+        COUNTERS[5].fetch_max(depth as u32, Relaxed);
+    }
+    pub(crate) fn snapshot() -> [u32; 6] {
+        core::array::from_fn(|i| {
+            if i < 4 {
+                COUNTERS[i].load(Relaxed)
+            } else {
+                COUNTERS[i].swap(0, Relaxed)
+            }
+        })
+    }
+}
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::companion::behavior::mood_light::Side;
@@ -173,6 +198,8 @@ pub async fn sensor_task(mut subboard: Subboard) {
             crate::services::power::coordinator::screen_off(),
             crate::apps::ts::motion::subscribed(),
         );
+        #[cfg(feature = "display-metrics")]
+        let mut samples = 0;
         let mut depth = 0;
         let mut fifo_end = start;
         let mut aux_end = start;
@@ -201,6 +228,10 @@ pub async fn sensor_task(mut subboard: Subboard) {
             aux_end = now_ms();
             if let Ok(batch) = result {
                 depth = batch.depth;
+                #[cfg(feature = "display-metrics")]
+                {
+                    samples = batch.count;
+                }
                 for (index, sample) in imu_batch[..batch.count].iter().enumerate() {
                     let at = super::sample_time(batch.at_ms, batch.depth, index, last_imu_at);
                     last_imu_at = at;
@@ -242,6 +273,8 @@ pub async fn sensor_task(mut subboard: Subboard) {
                 }
             }
         }
+        #[cfg(feature = "display-metrics")]
+        metrics::record(drain && imu.is_some(), samples, imu_error, gap, depth);
         let published = now_ms();
 
         // ---- BMM150: 25 Hz poll, one event only on a classified edge ----

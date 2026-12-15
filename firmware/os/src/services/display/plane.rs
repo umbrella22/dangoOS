@@ -426,7 +426,29 @@ async fn run_plane(
         }
         #[cfg(any(feature = "display-metrics", feature = "canvas-trace"))]
         let stats = panel.take_stats();
+        #[cfg(feature = "display-metrics")]
+        let uploaded_us = crate::platform::runtime::time::now_us();
         if let Frame::Screen(screen) = &job.canvas {
+            #[cfg(feature = "display-metrics")]
+            if super::diagnostics::WITNESS.load(Ordering::Acquire)
+                && damage
+                    .regions()
+                    .iter()
+                    .any(|r| r.x0 <= 240 && r.x1 >= 240 && r.y0 <= 240 && r.y1 >= 240)
+            {
+                // One-bit test marker, never a frame dump. Ignore other colours.
+                let pixel = screen.pixels().rgb565_at(240, 240);
+                if matches!(pixel, 0 | 65535) {
+                    info!(
+                        "display.witness id={} start={} end={} bit={} ok={}",
+                        frame_id.wrapping_add(1),
+                        started_us,
+                        uploaded_us,
+                        (pixel != 0) as u8,
+                        completed as u8
+                    );
+                }
+            }
             #[cfg(feature = "canvas-trace")]
             if let Some(id) = screen.canvas_id {
                 // Software boundary after all windows, before capture/brightness.

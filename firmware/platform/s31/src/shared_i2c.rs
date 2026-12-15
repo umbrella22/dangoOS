@@ -72,11 +72,39 @@ impl core::ops::Deref for MainBusGuard {
 }
 // A saturated queue is a transient transfer error, not an absent bus
 // (None) and never a reason to panic the whole firmware.
+#[cfg(feature = "display-metrics")]
+pub mod admission {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static GRANTED: AtomicU32 = AtomicU32::new(0);
+    static FULL: AtomicU32 = AtomicU32::new(0);
+    static MAX_US: AtomicU32 = AtomicU32::new(0);
+    pub(super) fn record(start: embassy_time::Instant, granted: bool) {
+        if granted {
+            GRANTED.fetch_add(1, Relaxed);
+            MAX_US.fetch_max(
+                start.elapsed().as_micros().min(u32::MAX as u64) as u32,
+                Relaxed,
+            );
+        } else {
+            FULL.fetch_add(1, Relaxed);
+        }
+    }
+    /// Cumulative counts; high water since the previous query. Not transfer time.
+    pub fn snapshot() -> [u32; 3] {
+        [
+            GRANTED.load(Relaxed),
+            FULL.load(Relaxed),
+            MAX_US.swap(0, Relaxed),
+        ]
+    }
+}
 async fn main_bus_lock() -> Result<MainBusGuard, I2cError> {
-    let admission = MAIN_ADMISSION
-        .acquire(1)
-        .await
-        .map_err(|_| I2cError::ExecutionIncomplete)?;
+    #[cfg(feature = "display-metrics")]
+    let start = embassy_time::Instant::now();
+    let permit = MAIN_ADMISSION.acquire(1).await;
+    #[cfg(feature = "display-metrics")]
+    admission::record(start, permit.is_ok());
+    let admission = permit.map_err(|_| I2cError::ExecutionIncomplete)?;
     let slot = SHARED_I2C_ASYNC.lock().await;
     Ok(MainBusGuard {
         slot,

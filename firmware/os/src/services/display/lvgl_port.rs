@@ -95,6 +95,7 @@ static POINTER_LATCH: AtomicBool = AtomicBool::new(false);
 #[cfg(all(feature = "display-metrics", target_os = "none"))]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct InputTrace {
+    pub queued: u64,
     pub first: u64,
     pub last: u64,
     pub read: u64,
@@ -102,6 +103,7 @@ pub(crate) struct InputTrace {
 }
 #[cfg(all(feature = "display-metrics", target_os = "none"))]
 static POINTER_TRACE: Mutex<Cell<InputTrace>> = Mutex::new(Cell::new(InputTrace {
+    queued: 0,
     first: 0,
     last: 0,
     read: 0,
@@ -109,6 +111,7 @@ static POINTER_TRACE: Mutex<Cell<InputTrace>> = Mutex::new(Cell::new(InputTrace 
 }));
 #[cfg(all(feature = "display-metrics", target_os = "none"))]
 static READ_TRACE: Mutex<Cell<InputTrace>> = Mutex::new(Cell::new(InputTrace {
+    queued: 0,
     first: 0,
     last: 0,
     read: 0,
@@ -124,6 +127,7 @@ pub fn set_pointer_at(x: i32, y: i32, pressed: bool, at_us: u64) {
         let mut value = trace.get();
         if value.count == 0 {
             value.first = at_us;
+            value.queued = crate::platform::runtime::time::now_us();
         }
         value.last = at_us;
         value.count = value.count.saturating_add(1);
@@ -769,13 +773,24 @@ unsafe extern "C" fn read_pointer(_indev: *mut sys::lv_indev_t, data: *mut sys::
         return;
     }
     #[cfg(all(feature = "display-metrics", target_os = "none"))]
-    critical_section::with(|cs| {
-        let mut trace = POINTER_TRACE.borrow(cs).replace(InputTrace::default());
+    {
+        let mut trace = critical_section::with(|cs| POINTER_TRACE.borrow(cs).take());
         if trace.count != 0 {
             trace.read = crate::platform::runtime::time::now_us();
-            READ_TRACE.borrow(cs).set(trace);
+            let busy = SHADOW_BUSY.iter().any(|flag| flag.load(Ordering::Acquire));
+            // Report reads even if LVGL never invalidates a widget. A later
+            // lease alone is not evidence of an application response.
+            log::info!(
+                "display.route first={} queued={} read={} busy={} count={}",
+                trace.first,
+                trace.queued,
+                trace.read,
+                busy as u8,
+                trace.count
+            );
+            critical_section::with(|cs| READ_TRACE.borrow(cs).set(trace));
         }
-    });
+    }
     let latched = POINTER_LATCH.swap(false, Ordering::Relaxed);
     let down = POINTER_DOWN.load(Ordering::Relaxed);
     let pressed = down || latched;

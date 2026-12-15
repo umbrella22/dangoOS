@@ -5,6 +5,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Status,
+    Resources,
+    Witness(bool),
     Page(u8),
     Pattern(u8),
     Tone(u8),
@@ -18,6 +20,9 @@ pub enum Command {
 impl Command {
     pub fn parse(args: &[&str]) -> Result<Self, &'static str> {
         match args {
+            ["resources"] => Ok(Self::Resources),
+            ["witness", "on"] => Ok(Self::Witness(true)),
+            ["witness", "off"] => Ok(Self::Witness(false)),
             ["status"] => Ok(Self::Status),
             ["tone", action] => Ok(Self::Tone(match *action {
                 "prepare" => 0,
@@ -51,7 +56,7 @@ impl Command {
                     ms,
                 })
             }
-            _ => Err("display-test status|page|pattern|swipe"),
+            _ => Err("display-test status|resources|witness|page|pattern|swipe|tone"),
         }
     }
 }
@@ -75,6 +80,7 @@ mod device {
     use rs_lvgl::sys as s;
     use rs_lvgl_ui::Ui;
 
+    pub static WITNESS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     static REQUEST: Mutex<Cell<Option<Command>>> = Mutex::new(Cell::new(None));
     // count, min, mean, max, timeouts. GPIO edge observation includes scheduling.
     static TE: Mutex<Cell<[u64; 5]>> = Mutex::new(Cell::new([0; 5]));
@@ -139,6 +145,16 @@ mod device {
 
     pub async fn execute(command: Command) -> String {
         match command {
+            Command::Resources => {
+                let [grant, full, wait] = board_s31::shared_i2c::admission::snapshot();
+                let [tick, drain, samples, errors, gap, depth] =
+                    crate::services::input::sensors::metrics::snapshot();
+                format!("@ok display-test grant={grant} full={full} wait_us={wait} tick={tick} drain={drain} samples={samples} errors={errors} gap_ms={gap} depth={depth}")
+            }
+            Command::Witness(on) => {
+                WITNESS.store(on, core::sync::atomic::Ordering::Release);
+                "@ok display-test witness".into()
+            }
             Command::Tone(action) => {
                 use crate::services::audio::{self, Command as Audio};
                 if action == 1 {

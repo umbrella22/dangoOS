@@ -93,6 +93,70 @@ def distribution(values):
     return {"n":len(values), "min":values[0], "p50":percentile(.5), "p95":percentile(.95), "max":values[-1]}
 
 
+def input_report(lines):
+    """One latency probe run. Never attribute a background frame to a tap."""
+    events, reads, marks, clicks, seen = [], [], [], [], set()
+    failures = 0
+    for line in lines:
+        tap = re.search(r'probe tap clicks=(\d+) bit=(\d+)', line)
+        if tap:
+            clicks.append(tuple(map(int, tap.groups())))
+        match = re.search(r'display\.(synthetic|route|witness) (.*)', line)
+        if not match:
+            continue
+        kind, body = match.groups()
+        fields = dict(re.findall(r'(\w+)=(\d+)(?=\s|$)', body))
+        def values(keys):
+            try:
+                return tuple(int(fields[key]) for key in keys.split())
+            except KeyError as exc:
+                raise ValueError(f'incomplete {kind} record') from exc
+        if kind == 'synthetic':
+            start, duration = values('begin duration_ms')
+            if duration != 30 or (events and events[-1] >= start):
+                raise ValueError('expected isolated 30 ms gestures in increasing order')
+            events.append(start)
+        elif kind == 'route':
+            first, queued, read, busy, count = values('first queued read busy count')
+            if not first <= queued <= read or busy > 1 or not count:
+                raise ValueError('invalid LVGL trace')
+            reads.append((first, queued, read, busy, count))
+        else:
+            ident, start, end, bit, ok = values('id start end bit ok')
+            if ident in seen or start > end or bit > 1 or ok > 1:
+                raise ValueError('invalid or duplicate witness')
+            seen.add(ident)
+            if ok:
+                marks.append((start, end, bit, ident))
+            else:
+                failures += 1
+    if not events or clicks != [(i, i % 2) for i in range(1, len(events)+1)]:
+        raise ValueError('gesture and application click sequence mismatch')
+    if not any(end <= events[0] and bit == 0 for _, end, bit, _ in marks):
+        raise ValueError('missing initial black marker')
+    samples = []
+    for i, start in enumerate(events):
+        stop = events[i+1] if i+1 < len(events) else math.inf
+        batch = sorted(r for r in reads if start <= r[0] < stop)
+        # 0, 10, 20, 30 ms down; one up. LVGL may coalesce reports.
+        if sum(r[4] for r in batch) != 5:
+            raise ValueError(f'missing or extra samples for click {i+1}')
+        last = batch[-1][2]
+        marker = min((m for m in marks if last <= m[0] and m[1] < stop and m[2] == clicks[i][1]), default=None)
+        if marker is None:
+            raise ValueError(f'no successful marker upload for click {i+1}')
+        first, queued, read, busy, _ = batch[0]
+        begin, end, _, ident = marker
+        samples.append(dict(frame=ident, busy=busy, queue_us=queued-first,
+                            lvgl_us=read-queued, first_read_us=read-first,
+                            dispatch_us=begin-last, upload_us=end-begin,
+                            response_us=end-first))
+    return {'samples': samples, 'failed_witnesses': failures,
+            'busy_reads': sum(row[3] for row in reads), 'reads': len(reads),
+            'timings': {k: distribution([row[k] for row in samples])
+                        for k in samples[0] if k.endswith('_us')}}
+
+
 def canvas_report(lines):
     """Join one continuous native run by publication id, never by log order."""
     acks, scans = {}, {}
@@ -277,6 +341,8 @@ def main():
     run.add_argument("--command",action="append",default=[])
     run.add_argument("--bounds",type=int,nargs=4)
     run.add_argument("--audio",action="store_true",help="play the prepared test WAV during this run")
+    latency = sub.add_parser("latency", help="validate one 30 ms marker probe run")
+    latency.add_argument("log",type=Path)
     report = sub.add_parser("analyze")
     report.add_argument("log",type=Path)
     report.add_argument("--output",type=Path,required=True)
@@ -284,6 +350,8 @@ def main():
     if args.action=="capture":
         if args.scenario=="slider" and args.bounds is None: parser.error("slider needs --bounds x0 y0 x1 y1 from the actual UI tree")
         capture(args)
+    elif args.action == "latency":
+        print(json.dumps(input_report(args.log.read_text().splitlines()), indent=2))
     else: analyze(args.log,args.output)
 
 

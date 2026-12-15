@@ -12,6 +12,24 @@ spec.loader.exec_module(probe)
 
 
 class DisplayProbeTests(unittest.TestCase):
+    def test_input_requires_a_changed_marker_after_read_and_complete_gesture(self):
+        lines = ["display.witness id=1 start=1 end=2 bit=0 ok=1",
+                 "display.synthetic begin=5 duration_ms=30",
+                 "display.route first=6 queued=7 read=8 busy=1 count=4",
+                 "display.route first=40006 queued=40007 read=40008 busy=0 count=1",
+                 "probe tap clicks=1 bit=1",
+                 "display.witness id=2 start=40011 end=40012 bit=0 ok=1",
+                 "display.witness id=3 start=40013 end=40014 bit=1 ok=0",
+                 "display.witness id=4 start=40015 end=40016 bit=1 ok=1"]
+        report = probe.input_report(lines)
+        self.assertEqual(report["samples"][0]["response_us"], 40010)
+        self.assertEqual(report["busy_reads"], 1)
+        self.assertEqual(report["failed_witnesses"], 1)
+        for bad in [lines[:-1], lines + lines[-1:], lines[:2]+lines[3:],
+                    lines[:4]+lines[5:], lines[1:]]:
+            with self.assertRaises(ValueError):
+                probe.input_report(bad)
+
     def test_slow_consecutive_frames_are_retained_and_usb_backlog_is_excluded(self):
         text = "\n".join([
             "display.frame id=99 kind=slide start=1 end=999999 te=0",
