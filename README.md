@@ -141,6 +141,6 @@ v0.7.0 按录音时长分配语音内存，分块播放 WAV 和保存相机 JPEG
 
 [EmbedTypescript](https://github.com/umbrella22/EmbedTypescript) 维护 Rust 构建器、SDK 和更多 TypeScript 应用。构建器生成 **EmbedTS Application（`.etapp`）**，可经 USB 更新和运行。构建、格式与兼容性见 [EmbedTS 接入](firmware/os/EMBEDTS.md)。
 
-EmbedTS 的 LVGL 适配器随 `vendor/embedts-ui-rslvgl` 提供。固件构建从 Cargo 锁文件解析其依赖。首次运行 `cargo fetch --locked` 后可离线检查。使用 EmbedTypescript 构建并经 USB 安装 TS 应用。
+固件和 `cargo sim-display` 通过 crates.io 使用 `embedts-device` 与 `embedts-ui-rslvgl`，版本及校验和由 `Cargo.lock` 固定。首次运行 `cargo fetch --locked` 后可离线编译，无需检出 EmbedTypescript、安装 TS 构建器或准备 SDK。仅重新编译 TS 应用时需要[构建器和 SDK](apps/README.md)。
 
 私有制作资料保存在本地 `design/`，由 Git 忽略。公开界面图片位于 `docs/media/screenshots/`；其他本地 `docs/` 资料继续忽略。已有 `target/` 构建记录和发布说明中的旧路径反映记录生成时的目录。

@@ -10,7 +10,10 @@
 
 内置应用的 `launcher.json` 指向 `scripts/main.ts` 或 `scripts/main.tsx`（2048 和 Photo）。同目录提交的 ABI 4 `main.etapp` 同时进入主镜像、system 卷和独立应用包。更新源码后用 EmbedTS 0.6.0-dev.1 构建，并将新 `.etapp` 与源码一起提交。Cargo 可离线使用已提交的映像。构建单个应用时可直接使用 Rust CLI。
 
+以下 `/path/to/sdk` 可用独立工具包的 `sdk/`，或运行 `npm install --prefix target/embedts --ignore-scripts --no-save @embed-typescript/sdk@0.6.0-dev.1` 后使用 `target/embedts/node_modules/@embed-typescript/sdk/abi4`。这个子目录保留了 ABI 4 和工厂应用要求的 `@embedts/sdk` 包名。npm 只用于获取 SDK，不参与固件构建。
+
 ```sh
+cargo install embedts-builder --version 0.6.0-dev.1 --locked
 embedts app apps/builtin/games/snake --sdk /path/to/sdk --out target/snake
 embedts push target/snake/snake --port RUNTIME_PORT --run
 ```
@@ -33,9 +36,11 @@ python3 tools/device/console.py bundle-push target/snake-bundle --port RUNTIME_P
 
 构建器通过 `apps/embedts.workspace.json` 引入 [`@dango/album`](extensions/album/package.json)，应用从 `@embedts/sdk` 使用标准能力。工作区只给出产品包路径，`--sdk` 仍显式选标准 SDK。单独复制 Photo 开发时也要复制扩展目录和工作区，或通过 `--workspace /path/to/dangoOS/apps` 指向它。可用 `npm pack --ignore-scripts ./apps/extensions/album` 单独打包类型；不把它放到设备文件系统里。
 
+固件只依赖 crates.io 的 `embedts-device` 和 `embedts-ui-rslvgl`；首次运行 `cargo fetch --locked` 后，可用 `cargo fw --locked --offline` 构建。`compiled_apps.py` 检查这两个库的注册表来源和锁文件校验和，并拒绝编译器或解释器进入固件工作区。
+
 ```sh
-python3 tools/check/embedts_vendor.py /path/to/EmbedTypescript
-python3 tools/check/photo_host.py /path/to/EmbedTypescript
+python3 tools/check/compiled_apps.py
+python3 tools/check/photo_host.py --sdk /path/to/sdk
 ```
 
-以上为可选的双仓检查，不是固件构建依赖。前者逐字节比较协议源码和适配器；后者在临时 Rust 测试工程编译真实 Photo，使用合成触摸和内存回复验证预览、取消、确认、刷新与拒绝清理，不连接设备、不访问照片。固件自己的 `./tools/check.sh` 覆盖身份、路径和解码约束，离线使用 `vendor/` 和已提交的五个 `.etapp`。不要为测试而放宽应用 ID 校验或覆盖设备上的同名应用。
+第二条是可选的 Photo 宿主测试，使用解包后的 `@embedts/sdk` 0.6.0-dev.1，在临时 Cargo 工程中从 crates.io 解析构建器与运行时，无需 EmbedTypescript 仓库。首次下载测试依赖后可加 `--offline`。测试用合成触摸和内存回复验证预览、取消、确认、刷新与拒绝清理，不连接设备、不访问照片。不要为测试放宽应用 ID 校验或覆盖设备上的同名应用。

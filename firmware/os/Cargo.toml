@@ -46,7 +46,7 @@ name = "display_pipeline"
 required-features = ["display-simulator"]
 
 [dependencies]
-embedts-device = { path = "../../vendor/embedts-device" }
+embedts-device = "0.1.0"
 eeg-dsp = { path = "../eeg-dsp" }
 board-s31 = { path = "../platform/s31" }
 boot-contract = { path = "../boot/contract" }
@@ -73,7 +73,7 @@ heapless = "0.9"
 rs_lvgl.workspace = true
 rs_lvgl_ui.workspace = true
 app-host = { path = "../runtime/app-host", features = ["graphics", "serde"] }
-embedts-ui-rslvgl = { path = "../../vendor/embedts-ui-rslvgl" }
+embedts-ui-rslvgl = "0.1.0"
 jpeg-encoder = { version = "0.7.1", default-features = false }
 fs = { path = "../storage" }
 

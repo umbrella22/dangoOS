@@ -1077,10 +1077,14 @@ dependencies = [
 [[package]]
 name = "embedts-device"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08912f700be7329ecec8c2be69e2cc037bdd15c397f9bdaf16b1e65ab0df643e"
 
 [[package]]
 name = "embedts-ui-rslvgl"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bae287da7758bcac87c5b4635e6147785ffb1fa84ed61f24b2ce3e9ea35d392"
 dependencies = [
  "embedts-device",
  "rs_lvgl_sys",
