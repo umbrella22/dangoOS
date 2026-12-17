@@ -8,8 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-BUILDER_VERSION = "0.6.0-dev.1"
-SDK_VERSION = "0.6.0-dev.1"
+BUILDER_VERSION = "0.6.0-dev.2"
+SDK_VERSION = "0.6.0-dev.2"
 PROFILE = {"id": "s31", "cpu": "riscv32imafc", "rust_target": "riscv32imafc-unknown-none-elf",
            "abi": 4, "delivery": "etapp", "extension": ".etapp"}
 SOURCE = Path(__file__).resolve().parents[1] / "apps/builtin"
