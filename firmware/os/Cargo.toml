@@ -73,7 +73,7 @@ heapless = "0.9"
 rs_lvgl.workspace = true
 rs_lvgl_ui.workspace = true
 app-host = { path = "../runtime/app-host", features = ["graphics", "serde"] }
-embedts-ui-rslvgl = "0.1.1"
+embedts-ui-rslvgl = "0.1.2"
 jpeg-encoder = { version = "0.7.1", default-features = false }
 fs = { path = "../storage" }
 

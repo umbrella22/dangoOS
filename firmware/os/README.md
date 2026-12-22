@@ -93,7 +93,7 @@ python3 tools/device/console.py brain-status
 ## 可选 EmbedScope 调试
 
 `embedscope` 默认关闭。适配器使用 EmbedScope SDK，复用系统的
-LVGL 9.6 / rs_lvgl 0.8.0。应用的 `TreeSource` 在 UI 线程采集原生对象；
+LVGL 9.6.1 / rs_lvgl 0.13.0。应用的 `TreeSource` 在 UI 线程采集原生对象；
 `escope-lvgl` 使用默认 feature 集，原生 LVGL 统一由 `rs_lvgl_sys` 提供。
 
 ```sh
@@ -119,7 +119,9 @@ features 会合并，正式构建不要使用 `--all-features`。
 
 ## 原生界面 API
 
-Shell 使用发布的 rs_lvgl_ui 0.8.0：普通容器为 `container()`，进度条为
+Shell 和 `embedts-ui-rslvgl 0.1.2` 共享一份 `rs_lvgl_sys 0.13.0`。时钟与堆就绪后，显示端口显式调用 `rs_lvgl::init()`。
+
+在 `rs_lvgl_ui 0.13.0` 中，普通容器为 `container()`，进度条为
 `progress_bar()`，滚动使用 `ScrollDirection` 和 `scroll_direction`。
 普通节点直接链式设置尺寸、颜色和间距；`style()` 创建可复用补丁，
 `Style::plain()` 仅用于需要明确覆盖原生基础样式的场合。
