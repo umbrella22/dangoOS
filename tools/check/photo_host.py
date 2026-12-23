@@ -25,10 +25,10 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 [build-dependencies]
-embedts-builder = { version = "=0.6.0-dev.2", default-features = false }
+embedts-builder = { version = "=0.6.0-dev.5", default-features = false }
 [dev-dependencies]
-embedts-runtime = "=0.6.0-dev.2"
-embedts-device = "=0.1.1"
+embedts-runtime = "=0.6.0-dev.5"
+embedts-device = "=0.1.2"
 serde_json = "1"
 ''')
         (project / "build.rs").write_text('''

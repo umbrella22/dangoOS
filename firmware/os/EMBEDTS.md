@@ -18,10 +18,10 @@ flowchart LR
 
 ## 构建和安装
 
-`cargo fw` 使用锁定的 crates.io 宿主库和已提交的 `.etapp`，不读取编译器或 SDK。重新编译应用时才需要 EmbedTS 0.6.0-dev.2 构建器和[解包后的同版 SDK](../../apps/README.md)。`doctor` 检查 S31 Rust 目标库。应用目录包含带 TypeScript 入口的 `launcher.json`，输出目录由构建器创建。
+`cargo fw` 使用锁定的 crates.io 宿主库和已提交的 `.etapp`，不读取编译器或 SDK。重新编译应用时才需要 EmbedTS 0.6.0-dev.5 构建器和[解包后的同版 SDK](../../apps/README.md)。`doctor` 检查 S31 Rust 目标库。应用目录包含带 TypeScript 入口的 `launcher.json`，输出目录由构建器创建。
 
 ```sh
-cargo install embedts-builder --version '=0.6.0-dev.2' --locked
+cargo install embedts-builder --version '=0.6.0-dev.5' --locked
 embedts doctor --target s31
 embedts app apps/builtin/games/snake --sdk /path/to/sdk --out target/snake
 embedts push target/snake/snake --port RUNTIME_PORT --run

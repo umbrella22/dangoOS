@@ -80,7 +80,7 @@ python3 tools/device/console.py voice-status --port RUNTIME_PORT
 
 支持 **ESP-Mosaico V1.2 / ESP32-S31**，配备 480 × 480 AMOLED 触摸屏、16 MiB NOR 与 128 MiB NAND。左槽相机等功能需要对应扩展模块。
 
-[dangoOS v0.9.0](tools/release/notes/v0.9.0.md) 使用独立 Recovery 与 `S31ONE03` 布局。**跨代升级使用匹配的 full ZIP**，同时安装 v4 团子和字体；旧应用需用[当前配套的 EmbedTS 工具链](apps/README.md)重编为 ABI 4。`main` 用于同代固件更新。安装前核对 `SHA256SUMS`，并备份需要保留的 NOR 内容。
+[dangoOS v0.10.0](tools/release/notes/v0.10.0.md) 使用独立 Recovery 与 `S31ONE03` 布局。**跨代升级使用匹配的 full ZIP**，同时安装 v4 团子和字体；旧应用需用[当前配套的 EmbedTS 工具链](apps/README.md)重编为 ABI 4。`main` 用于同代固件更新。安装前核对 `SHA256SUMS`，并备份需要保留的 NOR 内容。
 
 | 安装包       | 用途                                                                                 |
 | ------------ | ------------------------------------------------------------------------------------ |

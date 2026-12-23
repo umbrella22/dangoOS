@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.10.0 — 2026-12-23
+
+- 系统 UI 与 EmbedTS 适配器共用 `rs_lvgl_sys 0.17.0`，同步升级 `rs_lvgl`、`rs_lvgl_ui` 与 `embedts-device 0.1.2`。
+- 五个内置应用改用 EmbedTS 0.6.0-dev.5 编译器和同版 SDK 重建。保留 ABI 4、应用 ID 和存档路径。
+- 从 v0.9.0 同代设备升级可使用主镜像。详见 [v0.10.0 发布说明](tools/release/notes/v0.10.0.md)。
+
 ## v0.9.0 — 2026-12-22
 
 - 系统仅支持 ABI 4 和 v4 团子。五个内置应用使用 EmbedTS 0.6.0-dev.2 重新构建，触摸和运动走独立入口。跨代使用 full ZIP。本版不再发布重复的 `-embedts-main.bin`。

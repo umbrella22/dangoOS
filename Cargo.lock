@@ -79,7 +79,7 @@ checksum = "c583acf993cf4245c4acb0a2cc2ab1f9cc097de73411bb6d3647ff6af2b1013d"
 
 [[package]]
 name = "app-host"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "cc",
  "serde",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "app-pack"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "app-host",
  "fs",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "board-s31"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "boot-contract",
  "embassy-futures",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "boot-contract"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "md-5",
  "sha2 0.10.9",
@@ -1058,15 +1058,15 @@ dependencies = [
 
 [[package]]
 name = "embedts-device"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6211ff53fb17eb7e0925d1fcef64ab354cce0ac5cff5bc20e313054ab4dab24d"
+checksum = "96ca8497072b026eeb867f048d054cf192e78dfd01333c57d601e92b08c8e3ac"
 
 [[package]]
 name = "embedts-ui-rslvgl"
-version = "0.1.2"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3bf5152e92d0b645c20c942d343344d3967ae51e3403772bf4cc915a92cb780"
+checksum = "7fdcbf49653ccdacd9ce1d1dfe45835386f4a1cf2cfbefa5ad2444a499bca049"
 dependencies = [
  "embedts-device",
  "rs_lvgl_sys",
@@ -1649,7 +1649,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "fs"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "cc",
 ]
@@ -2188,7 +2188,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "os"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "app-host",
  "board-s31",
@@ -2480,7 +2480,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "recovery"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "board-s31",
  "boot-contract",
@@ -2627,9 +2627,9 @@ dependencies = [
 
 [[package]]
 name = "rs_lvgl"
-version = "0.13.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f01a734b493f1ee6007ef566ce2a9894a57b6441cc7e62c3c0da6fda61d8601"
+checksum = "389d271e58bdeac5348fab9188f98d511f83ab09c2a9cf2d364db03ef15d329a"
 dependencies = [
  "bitflags 2.13.2",
  "cstr_core",
@@ -2641,9 +2641,9 @@ dependencies = [
 
 [[package]]
 name = "rs_lvgl_codegen"
-version = "0.13.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3104e0f893aca2ae60ba02214ff18a48e6fb6ebe469bbafa56392dedbe76d071"
+checksum = "8df220b43ae156a8831ac9113462dbcf22b86c27f879e64ccc9306e2732c2ae2"
 dependencies = [
  "Inflector",
  "proc-macro2",
@@ -2654,9 +2654,9 @@ dependencies = [
 
 [[package]]
 name = "rs_lvgl_sys"
-version = "0.13.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baf58d3320d60bf4541332d648829f5057b62409afde37c17ee39e7fb3badba8"
+checksum = "c915b877c8571280741cc1b1e291fb4ebfd92d731e1196d22f92fdf4606d18ae"
 dependencies = [
  "bindgen",
  "cc",
@@ -2665,9 +2665,9 @@ dependencies = [
 
 [[package]]
 name = "rs_lvgl_ui"
-version = "0.13.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06635ce37ee12aabba79bf01117cf4f8cccf7c6dd5f8a902119ce5ff8ff4afee"
+checksum = "6b4b11dc58ab473d15cafc6c9fe8eb3931186b35feb0a0d0466ff5e03a9caf41"
 dependencies = [
  "cstr_core",
  "cty",
@@ -3275,7 +3275,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice-session"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "fs",
  "serde_json",
