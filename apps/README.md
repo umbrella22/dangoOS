@@ -8,12 +8,12 @@
 | `builtin/games` | 贪吃蛇 | `snake` |
 | `builtin/tools` | Photo | `photo` |
 
-内置应用的 `launcher.json` 指向 `scripts/main.ts` 或 `scripts/main.tsx`（2048 和 Photo）。同目录提交的 ABI 4 `main.etapp` 同时进入主镜像、system 卷和独立应用包。更新源码后用 EmbedTS 0.6.0-dev.5 构建，并将新 `.etapp` 与源码一起提交。Cargo 可离线使用已提交的映像。构建单个应用时可直接使用 Rust CLI。
+内置应用的 `launcher.json` 指向 `scripts/main.ts` 或 `scripts/main.tsx`（2048 和 Photo）。同目录提交的 ABI 4 `main.etapp` 同时进入主镜像、system 卷和独立应用包。更新源码后用 EmbedTS 0.6.0-dev.6 构建，并将新 `.etapp` 与源码一起提交。Cargo 可离线使用已提交的映像。构建单个应用时可直接使用 Rust CLI。
 
-以下 `/path/to/sdk` 指向 [EmbedTS 0.6.0-dev.5 独立工具包](https://github.com/umbrella22/EmbedTypescript/releases/tag/embedts-v0.6.0-dev.5) 解压后的 `sdk/` 目录。也可以直接使用包内的同版 CLI，跳过下面的 Cargo 安装。批量构建会核对构建器、`@embedts/sdk` 版本与 ABI 4，不能混用 npm 的 `0.6.0-dev.1`。固件构建不需要 npm。
+以下 `/path/to/sdk` 指向 [EmbedTS 0.6.0-dev.6 独立工具包](https://github.com/umbrella22/EmbedTypescript/releases/tag/embedts-v0.6.0-dev.6) 解压后的 `sdk/` 目录。也可以直接使用包内的同版 CLI，跳过下面的 Cargo 安装。批量构建会核对构建器、`@embedts/sdk` 版本与 ABI 4，不能混用 npm 的 `0.6.0-dev.1`。固件构建不需要 npm。
 
 ```sh
-cargo install embedts-builder --version '=0.6.0-dev.5' --locked
+cargo install embedts-builder --version '=0.6.0-dev.6' --locked
 embedts app apps/builtin/games/snake --sdk /path/to/sdk --out target/snake
 embedts push target/snake/snake --port RUNTIME_PORT --run
 ```
@@ -43,4 +43,4 @@ python3 tools/check/compiled_apps.py
 python3 tools/check/photo_host.py --sdk /path/to/sdk
 ```
 
-第二条是可选的 Photo 宿主测试，使用解包后的 `@embedts/sdk` 0.6.0-dev.5，在临时 Cargo 工程中从 crates.io 解析构建器与运行时，无需 EmbedTypescript 仓库。首次下载测试依赖后可加 `--offline`。测试用合成触摸和内存回复验证预览、取消、确认、刷新与拒绝清理，不连接设备、不访问照片。不要为测试放宽应用 ID 校验或覆盖设备上的同名应用。
+第二条是可选的 Photo 宿主测试，使用解包后的 `@embedts/sdk` 0.6.0-dev.6，在临时 Cargo 工程中从 crates.io 解析构建器与运行时，无需 EmbedTypescript 仓库。首次下载测试依赖后可加 `--offline`。测试用合成触摸和内存回复验证预览、取消、确认、刷新与拒绝清理，不连接设备、不访问照片。不要为测试放宽应用 ID 校验或覆盖设备上的同名应用。

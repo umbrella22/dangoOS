@@ -25,9 +25,9 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 [build-dependencies]
-embedts-builder = { version = "=0.6.0-dev.5", default-features = false }
+embedts-builder = { version = "=0.6.0-dev.6", default-features = false }
 [dev-dependencies]
-embedts-runtime = "=0.6.0-dev.5"
+embedts-runtime = "=0.6.0-dev.6"
 embedts-device = "=0.1.2"
 serde_json = "1"
 ''')

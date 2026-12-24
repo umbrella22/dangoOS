@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.11.0 — 2026-12-24
+
+- 升级至 rs_lvgl 0.18、embedts-ui-rslvgl 0.3 和可选的 EmbedScope 0.8。使用单一 LVGL 提供者，移除旧版依赖。
+- 用 EmbedTS 0.6.0-dev.6 及配套 SDK 重建四款游戏和 Photo，保留 ABI 4、原有游戏节奏和存档路径。
+- [升级说明](tools/release/notes/v0.11.0.md)列出了主镜像和独立应用的更新方式。
+
 ## v0.10.0 — 2026-12-23
 
 - 系统 UI 与 EmbedTS 适配器共用 `rs_lvgl_sys 0.17.0`，同步升级 `rs_lvgl`、`rs_lvgl_ui` 与 `embedts-device 0.1.2`。
