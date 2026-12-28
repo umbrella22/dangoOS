@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.11.1 — 2026-12-28
+
+- 用 EmbedTS 0.6.0-dev.8 和同版 SDK 重建五个内置应用，沿用 ABI 4。相较 v0.11.0，五个 `main.etapp` 文件合计减少 4,732 字节。
+- 升级至 rs_lvgl 0.19.1、embedts-ui-rslvgl 0.4.0 和可选的 EmbedScope 0.9.1，正式固件默认关闭诊断。
+- [升级说明](tools/release/notes/v0.11.1.md)包含主镜像和同名独立应用的更新方式。
+
 ## v0.11.0 — 2026-12-24
 
 - 升级至 rs_lvgl 0.18、embedts-ui-rslvgl 0.3 和可选的 EmbedScope 0.8。使用单一 LVGL 提供者，移除旧版依赖。
